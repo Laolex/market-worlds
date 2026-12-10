@@ -29,6 +29,7 @@ import {
   type WorldRole
 } from "./collaboration-security.ts";
 import { createWorldAccessGuards } from "./world-access.ts";
+import { fetchProviderJson } from "./provider.ts";
 import {
   InstanceLockUnavailableError,
   acquireInstanceLock,
@@ -178,15 +179,15 @@ app.get("/api/market/pools", async (_req, res) => {
     res.status(503).json({ error: "provider_key_unavailable" });
     return;
   }
-  const response = await fetch(
+  const provider = await fetchProviderJson(
     "https://pro-api.coingecko.com/api/v3/onchain/networks/solana/pools?page=1&sort=h24_volume_usd_desc",
-    { headers: { "x-cg-pro-api-key": key, Accept: "application/json" } }
+    { "x-cg-pro-api-key": key, Accept: "application/json" }
   );
-  if (!response.ok) {
-    res.status(502).json({ error: "provider_error", providerStatus: response.status });
+  if (!provider.ok) {
+    res.status(provider.httpStatus).json(provider.body);
     return;
   }
-  res.json(await response.json());
+  res.json(provider.payload);
 });
 
 app.post("/api/worlds/:worldId/observations/sync", requireAuthenticated, async (req, res) => {
@@ -202,15 +203,15 @@ app.post("/api/worlds/:worldId/observations/sync", requireAuthenticated, async (
     res.status(503).json({ error: "provider_key_unavailable" });
     return;
   }
-  const response = await fetch(
+  const provider = await fetchProviderJson(
     `https://pro-api.coingecko.com/api/v3/onchain/networks/solana/pools/${encodeURIComponent(poolAddress)}`,
-    { headers: { "x-cg-pro-api-key": key, Accept: "application/json" } }
+    { "x-cg-pro-api-key": key, Accept: "application/json" }
   );
-  if (!response.ok) {
-    res.status(502).json({ error: "provider_error", providerStatus: response.status });
+  if (!provider.ok) {
+    res.status(provider.httpStatus).json(provider.body);
     return;
   }
-  const payload = await response.json();
+  const payload = provider.payload as Record<string, any>;
   const retrievedAt = new Date().toISOString();
   const payloadHash = crypto.createHash("sha256").update(JSON.stringify(payload)).digest("hex");
   const client = await pool.connect();
@@ -297,15 +298,15 @@ app.post("/api/worlds/:worldId/signals/volume", async (req, res) => {
     return;
   }
   const endpoint = `/onchain/networks/solana/pools/${poolAddress}/ohlcv/hour?aggregate=1&limit=168&currency=usd`;
-  const provider = await fetch(
+  const provider = await fetchProviderJson(
     `https://pro-api.coingecko.com/api/v3${endpoint}`,
-    { headers: { "x-cg-pro-api-key": key, Accept: "application/json" } }
+    { "x-cg-pro-api-key": key, Accept: "application/json" }
   );
   if (!provider.ok) {
-    res.status(502).json({ error: "provider_error", providerStatus: provider.status });
+    res.status(provider.httpStatus).json(provider.body);
     return;
   }
-  const payload = await provider.json();
+  const payload = provider.payload as Record<string, any>;
   const candles = (payload.data?.attributes?.ohlcv_list ?? [])
     .filter((row: unknown) => Array.isArray(row) && row.length >= 6)
     .map((row: number[]) => ({ timestamp: Number(row[0]), volume: Number(row[5]) }))

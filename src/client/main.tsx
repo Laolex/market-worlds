@@ -220,6 +220,8 @@ async function requestJson<T>(
       insufficient_snapshot_data: "Provider data is incomplete. Refresh the pool observation and try again.",
       provider_key_unavailable: "The market data provider is not configured on the server.",
       provider_error: "The market data provider rejected the request. Try again later.",
+      provider_timeout: "The market data provider did not answer in time. Try again.",
+      provider_unreachable: "The market data provider could not be reached. Check the connection and try again.",
       investigation_not_found: "The investigation could not be found.",
       invalid_pool_address: "The selected pool address is invalid.",
       invalid_hypothesis: "Provide both a hypothesis and its confidence basis.",
