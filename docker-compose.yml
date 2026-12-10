@@ -1,0 +1,14 @@
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: marketworlds
+      POSTGRES_USER: marketworlds
+      POSTGRES_PASSWORD: marketworlds
+    ports:
+      - "127.0.0.1:55434:5432"
+    volumes:
+      - marketworlds_pg:/var/lib/postgresql/data
+
+volumes:
+  marketworlds_pg:
