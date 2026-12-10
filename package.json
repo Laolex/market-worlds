@@ -10,7 +10,8 @@
     "migrate": "tsx src/server/migrate.ts",
     "test": "tsx --test src/server/*.test.ts src/client/*.test.ts",
     "probe:ws-burst": "tsx scripts/ws-burst-probe.ts",
-    "probe:devnet-attestation": "tsx scripts/devnet-attestation-check.ts"
+    "probe:devnet-attestation": "tsx scripts/devnet-attestation-check.ts",
+    "probe:research-workflow": "tsx scripts/research-workflow-check.ts"
   },
   "dependencies": {
     "@solana/spl-memo": "^0.2.5",
