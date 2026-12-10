@@ -6,11 +6,13 @@
 
 ## Status summary
 
-Market Worlds has a working data-driven dashboard and a substantial research workflow implemented. The build passes and the test suite has 105 passing tests. This is a development milestone, not a production-readiness sign-off.
+Market Worlds has a working data-driven dashboard and a substantial research workflow implemented. The build passes and the test suite has 113 passing tests. This is a development milestone, not a production-readiness sign-off.
 
 Since the previous update (2026-12-07): viewer read access is fixed, unauthenticated WebSocket use is capped and burst-tested, the attestation verifier was corrected and checked against a finalized Devnet transaction, and the Cognito browser sign-in was hardened and exercised end to end with a real account. The baseline commit exists (`32edb58`).
 
-Still open before V1: the authenticated research workflow end to end with a real account, single-instance enforcement, first-owner bootstrap, attestation status recording and the in-app verifier, the Phantom browser signing path, a repeatable collaboration evidence run, isolation of probe data in the shared database, and the accessibility/mobile/provider-failure checks. See "Remaining before calling V1 complete".
+Single-instance enforcement and an explicit first owner were added on 2026-12-10.
+
+Still open before V1: the authenticated research workflow end to end with a real account, attestation status recording and the in-app verifier, the Phantom browser signing path, a repeatable collaboration evidence run, isolation of probe data in the shared database, and the accessibility/mobile/provider-failure checks. See "Remaining before calling V1 complete".
 
 ## Built
 
@@ -75,7 +77,7 @@ Still open before V1: the authenticated research workflow end to end with a real
 Command results as of 2026-12-10:
 
 - `npm run build`: passes (Vite still warns that the main chunk is about 894 kB).
-- `npm test`: 105/105 pass. New since the last update: route access matrix and route audit, connection limits and ticket sweep, attestation and memo parsing, the server token lifecycle (rejections, JWKS caching, rotation, issuer outage), and the client OIDC module (including the RFC 7636 PKCE vector).
+- `npm test`: 113/113 pass. New since the last update: startup guards (instance lock, bootstrap owner), route access matrix and route audit, connection limits and ticket sweep, attestation and memo parsing, the server token lifecycle (rejections, JWKS caching, rotation, issuer outage), and the client OIDC module (including the RFC 7636 PKCE vector).
 - Mutation checks: each security fix was reverted in turn and the relevant tests failed, then the file was restored.
 
 Live checks (disposable PostgreSQL containers only; the shared database was not used):
@@ -132,7 +134,7 @@ Before extending motion, confirm it communicates hierarchy, a state change, a re
 3. Keep the product permission matrix, honest-data rules, snapshot provenance, and explicit attestation limitations intact.
 4. Do not use the current shared database for unapproved writes or destructive cleanup. Use a disposable database for workflow and security tests.
 5. Review new files before staging; the baseline commit exists.
-6. Run `npm run build` and `npm test` for code changes. Current baseline: build passes, 105 tests pass, and the main client bundle emits a size warning.
+6. Run `npm run build` and `npm test` for code changes. Current baseline: build passes, 113 tests pass, and the main client bundle emits a size warning.
 
 ## Remaining before calling V1 complete
 
@@ -165,13 +167,15 @@ With the real account and a disposable database: create an investigation, captur
 
 ### 6. Enforce the deployment boundary
 
-- Keep the API at one instance while tickets, room queues, connection caps and rate limits are process-local.
-- Enforce this in deployment configuration or a startup check before external use. Not done yet.
+- Done: the API takes a PostgreSQL session advisory lock at startup, refuses to start if another instance holds it, and stops if the lock's connection is lost. Verified live on a disposable database (second instance refused with exit code 1; terminating the lock connection stopped the first instance).
+- The lock is per database. It does not stop two instances pointed at different databases, and the deployment must still not put a load balancer in front of more than one instance.
+- Do not scale horizontally until tickets, room queues and rate limits are coordinated across instances.
 
 ### 7. Fix onboarding and bootstrap
 
 - Self sign-up is now disabled in the Cognito pool (`AllowAdminCreateUserOnly: true`); users are created by an administrator.
-- The first authenticated subject to reach a world with no members still becomes its owner. Replace or constrain this before self sign-up is re-enabled or a production world is created.
+- Done: an empty world grants nobody anything. Only the subject named in `MW_BOOTSTRAP_OWNER_SUB` becomes owner, and only while the world is empty. Verified live: strangers got 403 with and without the setting, the configured subject became owner once, and a world that already had an owner never gained another.
+- Self sign-up can be reconsidered now, but invited users still need an operator to grant them a role.
 - Non-members who call any authenticated route get a `users` row; decide whether that is acceptable.
 
 ### 8. Finish product and release checks
@@ -185,11 +189,10 @@ With the real account and a disposable database: create an investigation, captur
 
 ## Suggested order
 
-1. Single-instance enforcement and the first-owner bootstrap fix (code-only, security-relevant).
-2. The end-to-end research workflow with the real account, including the browser wallet signing path.
-3. Attestation status recording and the in-app verifier.
-4. Repeatable collaboration evidence run and isolation of probe data in the shared database.
-5. Provider-failure handling, then accessibility, mobile, and performance checks before any production-readiness claim.
+1. The end-to-end research workflow with the real account, including the browser wallet signing path.
+2. Attestation status recording and the in-app verifier.
+3. Repeatable collaboration evidence run and isolation of probe data in the shared database.
+4. Provider-failure handling, then accessibility, mobile, and performance checks before any production-readiness claim.
 
 ## Environment changes made outside the repository
 
