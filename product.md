@@ -52,7 +52,7 @@ V1 focuses on Solana liquidity pools. It combines public market exploration with
 | Create snapshots, branches, or experiment runs | No | No | Yes |
 | Publish conclusions or prepare attestations | No | No | Yes |
 
-This is the intended product policy. Some existing API read routes currently use a write-access helper; those must be aligned with the read-only viewer role before the permission matrix is considered fully implemented.
+This is the intended product policy. The API enforces it with separate read and write guards; the UI experience for a viewer still has to be checked (see what-is-built-and-what-remains.md).
 
 ## 5. Main user journey
 

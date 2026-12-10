@@ -1,14 +1,16 @@
 # What Is Built and What Remains
 
-**As of:** 2026-12-07  
+**As of:** 2026-12-10  
 **Project:** Market Worlds V1  
 **Purpose:** Implementation status companion to [product.md](./product.md).
 
 ## Status summary
 
-Market Worlds has a working data-driven dashboard and a substantial research workflow implemented. The build and current 29-test suite pass. This is a development milestone, not a production-readiness sign-off: the complete authenticated browser journey has not yet been exercised, several deployment/security gates remain, and the project has no baseline commit.
+Market Worlds has a working data-driven dashboard and a substantial research workflow implemented. The build passes and the test suite has 105 passing tests. This is a development milestone, not a production-readiness sign-off.
 
-The P0-3C collaboration checkpoint is accepted for the single-server development configuration. The next gate is P0-3D, identity and deployment boundary: real Cognito lifecycle verification, resource protection, live rate-limit evidence, and an enforced single-instance assumption.
+Since the previous update (2026-12-07): viewer read access is fixed, unauthenticated WebSocket use is capped and burst-tested, the attestation verifier was corrected and checked against a finalized Devnet transaction, and the Cognito browser sign-in was hardened and exercised end to end with a real account. The baseline commit exists (`32edb58`).
+
+Still open before V1: the authenticated research workflow end to end with a real account, single-instance enforcement, first-owner bootstrap, attestation status recording and the in-app verifier, the Phantom browser signing path, a repeatable collaboration evidence run, isolation of probe data in the shared database, and the accessibility/mobile/provider-failure checks. See "Remaining before calling V1 complete".
 
 ## Built
 
@@ -49,25 +51,42 @@ The P0-3C collaboration checkpoint is accepted for the single-server development
 
 ### Authentication, authorization, and collaboration foundations
 
-- Cognito authorization-code + PKCE browser login, callback state/nonce checks, token exchange, token storage in `sessionStorage`, refresh handling, and sign-out are implemented in the client.
-- The API validates Cognito access tokens using issuer JWKS and checks issuer, expiry, `token_use=access`, and app-client ID.
+- Cognito authorization-code + PKCE browser login, callback state/nonce checks, token exchange, token storage in `sessionStorage`, refresh handling, and sign-out are implemented in the client. The logic lives in `src/client/oidc.ts` and is unit-tested.
+- The callback is processed exactly once and removed from the address bar; a forged or replayed callback is reported without ending a valid session. A missing ID token or a missing nonce is rejected. An unreadable `expires_in` stores nothing. A refresh refused by Cognito ends the session with a visible message; a network or 5xx failure keeps the session and retries.
+- The API validates Cognito access tokens using issuer JWKS (RS256 only) and checks issuer, expiry, `token_use=access`, and app-client ID. The key set is cached per issuer with a 30 s refetch cooldown, so forged `kid` values cannot trigger an outbound request each. A token signed with a newly rotated key may be refused for up to 30 s.
+- A presented bearer token that fails validation never falls back to the development identity.
 - Local development header identity is explicitly gated and production startup rejects development auth or missing OIDC settings.
 - First-authenticated-user owner bootstrap exists only for an empty world; README warns against enabling public self-registration before replacing or constraining it.
 - World membership roles include owner, editor, experimenter, viewer, and agent.
+- HTTP routes use separate read and write guards (`src/server/world-access.ts`). Viewers can read investigations; writes need owner, editor, experimenter, or agent. `GET /api/branches/:branchId/compare` now requires authentication and membership (it was public). A test audits every route in `index.ts` against this rule.
 - Shared Yjs collaboration updates are persisted before apply/broadcast, replayed before client admission, and serialized per document.
 - Collaboration uses a short-lived, single-use ticket sent in the first WebSocket message, not in the URL.
 - WebSocket messages have a 64 KiB maximum payload and an unauthenticated connection is closed after a 5-second authentication timeout.
+- Unauthenticated WebSocket connections are capped: 10 pending per client address and 200 per process, plus 60 upgrade attempts per minute per address; excess attempts get HTTP 429. Collaboration tickets are limited to 10 per minute per user and expired tickets are swept. Behind a reverse proxy, set `MW_TRUSTED_PROXY_HOPS` so limits key on the real client. These limits are provisional, not derived from a capacity measurement, and are per process.
+- The public volume-signal route (20 per minute per client, 120 overall) and the public verifier (30 per minute per client, 300 overall) are rate-limited because they spend provider and RPC quota. These numbers are provisional.
 - Active collaboration membership is rechecked and revoked connections are closed.
-- The application has a public verifier for package integrity and Devnet transaction checks. The verifier explicitly says that package integrity does not prove market truth.
+- The API has a public verifier route (`GET /api/verify/:reference`) for package integrity and Devnet transaction checks. There is no verifier screen in the client yet. The verifier explicitly says that package integrity does not prove market truth.
+- The verifier reads the digest only from an SPL Memo instruction whose entire content is `MW1:<64 lowercase hex>`; log scanning was removed. It reports the on-chain fee payer and whether it matches the registered signer. A lookup by attestation id never reports `verified` and returns `not_submitted` when no transaction is registered.
+- Canonical JSON now hashes database timestamps as ISO strings. They were previously hashed as `{}`, so changing a timestamp did not change an attestation hash. Records stored earlier still recompute to their stored hash.
 - Shared notes are world-wide context, not investigation-specific evidence.
 
 ### Verification completed
 
-- `npm run build`: passed after the latest client/API changes.
-- `npm test`: 29/29 passed.
-- Tests cover collaboration ticket lifecycle and access, Yjs persistence/order/replay/rate-limit behavior, controlled OIDC token validation, liquidity stress, and hourly signal behavior.
-- The public dashboard was reloaded in the browser after the earlier HMR error; the research UI rendered and no new page errors were observed.
-- No investigation, hypothesis, experiment, publish, or attestation writes were submitted to the shared database during that browser check.
+Command results as of 2026-12-10:
+
+- `npm run build`: passes (Vite still warns that the main chunk is about 894 kB).
+- `npm test`: 105/105 pass. New since the last update: route access matrix and route audit, connection limits and ticket sweep, attestation and memo parsing, the server token lifecycle (rejections, JWKS caching, rotation, issuer outage), and the client OIDC module (including the RFC 7636 PKCE vector).
+- Mutation checks: each security fix was reverted in turn and the relevant tests failed, then the file was restored.
+
+Live checks (disposable PostgreSQL containers only; the shared database was not used):
+
+- **Role matrix over HTTP:** viewer reads 200, viewer write 403, non-member 403, no auth 401, compare route 401/403/200 as designed, signal route 429 on the 21st request.
+- **WebSocket burst** (`npm run probe:ws-burst`): 50 unauthenticated connections from one machine gave 10 held and 40 refused with 429; all 10 closed with 1008 after the timeout; 71 of 80 rapid reconnects refused. With the limits raised to 100,000 the probe reported 3 failures (negative control).
+- **Devnet attestation** (`npm run probe:devnet-attestation`, synthetic package, throwaway wallet): transaction `SWnGtxhqYyagFSRQrYjiT4xBaS67MjyVtm64EptMeN47cT5huGdLx3LCBLq1T2JLFBUU8Ue72GaDySokCrHY63j` (slot 530465479) verified at finalized commitment; a tampered manifest gave `hash_mismatch`; an unregistered digest gave `manifest_unavailable`; a foreign memo gave `invalid_transaction`. This attests a synthetic package, not research data, and proves package integrity only.
+- **Browser sign-in against a controlled issuer** (`scripts/oidc-browser-check.ts`, headless Chrome, real client and API): 35/35 checks covering login, reload, forged and replayed callbacks, nonce failures, bad expiry, early refresh, rejected refresh, issuer outage and recovery, mid-session expiry, and sign-out.
+- **Real Cognito pool, real account:** hosted login with first password change, callback and PKCE exchange, API validation of the real access token, reload, sign-out, and a second sign-in all worked. The account became owner of the disposable world only.
+
+Not yet observed with the real pool: automatic refresh after the 60-minute access token lifetime, and a real JWKS rotation.
 
 ## Frontend handoff and design resources
 
@@ -112,80 +131,74 @@ Before extending motion, confirm it communicates hierarchy, a state change, a re
 2. Read [product.md](./product.md) and this file before changing behavior or design.
 3. Keep the product permission matrix, honest-data rules, snapshot provenance, and explicit attestation limitations intact.
 4. Do not use the current shared database for unapproved writes or destructive cleanup. Use a disposable database for workflow and security tests.
-5. Do not stage or commit until the Market Worlds project boundary and untracked-file state have been reviewed.
-6. Run `npm run build` and `npm test` for code changes. Current baseline: build passes, 29 tests pass, and the main client bundle emits a size warning.
+5. Review new files before staging; the baseline commit exists.
+6. Run `npm run build` and `npm test` for code changes. Current baseline: build passes, 105 tests pass, and the main client bundle emits a size warning.
 
 ## Remaining before calling V1 complete
 
-### 1. Verify the real Cognito browser lifecycle
+### 1. Finish the Cognito lifecycle
 
-The implementation exists, but a controlled test issuer and a successful build do not prove the real browser lifecycle. Verify against the intended Cognito pool:
+- Observe one automatic refresh with the real pool (keep a signed-in tab open past 60 minutes).
+- A real JWKS rotation cannot be triggered; record it when Cognito rotates.
+- The signed-in name shows the Cognito subject because access tokens carry no name; show the email from the ID token instead.
 
-- authorization-code callback and PKCE exchange;
-- correct issuer, app-client audience, signature, expiration, and access-token claims;
-- state and nonce rejection behavior;
-- refresh, expiration, sign-out, and session recovery;
-- JWKS rotation and failure handling.
+### 2. Check the viewer experience in the UI
 
-### 2. Fix and verify viewer read access
-
-The product policy says viewers may read shared research. The current investigations-list route calls the same world-access helper used for writes, so a viewer may be denied access to that read endpoint. Separate read authorization from write authorization and test the role matrix across all relevant API routes.
+The API role matrix is fixed and tested. Sign in as a viewer (a second Cognito user with the `viewer` role) and confirm write controls are disabled and read views load.
 
 ### 3. Exercise the end-to-end authenticated workflow
 
-After an authorized Cognito sign-in, test a disposable investigation through:
+With the real account and a disposable database: create an investigation, capture an observation and snapshot, run the stress experiment, attach the snapshot and the run, add a hypothesis with a confidence basis, publish, reload and confirm everything persisted. Then prepare an attestation and, only with explicit approval, sign it from the browser wallet. The browser signing path (`signAttestation` in `main.tsx`) is untested.
 
-1. create investigation;
-2. capture provider observation and snapshot;
-3. run stress experiment;
-4. attach snapshot and experiment evidence;
-5. add hypothesis and confidence basis;
-6. publish conclusion;
-7. reload and confirm all state is still present;
-8. prepare and, only with explicit user approval, submit a Devnet attestation.
+### 4. Finish the attestation record
 
-The current browser was in public view. No shared-database writes have been used to claim this flow works end to end.
-
-### 4. Close unauthenticated WebSocket resource gaps
-
-- The five-second authentication timeout and 64 KiB frame limit are implemented.
-- A clear per-IP or other unauthenticated connection cap has not been established.
-- Run a live burst test for rate limits. Current tests validate the algorithm, not a live multi-connection burst against the running service.
-- Continue to treat process-local ticket stores, queues, and rate limits as a single-instance deployment constraint.
+- Nothing moves an attestation beyond `submitted`, and `confirmed_at` is never written. Decide when and by whom the stored status records a finalized, verified result.
+- Add a verifier screen in the client; only the API route exists.
+- Canonical JSON sorts keys with `localeCompare`, so the hash depends on locale ordering. Changing it needs a new schema version.
 
 ### 5. Produce clean, repeatable security evidence
 
-- Run collaboration/auth security probes against a disposable database.
-- Identify and isolate synthetic/probe rows already present in the current database.
-- Do not truncate `y_updates` or delete collaboration history casually. Use a disposable database for clean evidence.
-- Add focused route-level integration tests for investigation listing, role access, persistence, and the end-to-end research workflow where the existing test setup permits.
-- Confirm that branch assumptions and run parameters cannot diverge silently; the reserve-haircut value is currently supplied separately to the run endpoint.
+- Package the collaboration checks (persistence, replay, serialization, revocation, malformed frames) as one repeatable script against a disposable database, with recorded output.
+- Re-test the authenticated update-flood limit (20 per second per user) live.
+- Identify and isolate synthetic/probe rows in the shared database. Do not truncate `y_updates` or delete collaboration history.
+- Confirm that branch assumptions and run parameters cannot diverge silently; the reserve-haircut value is supplied separately to the run endpoint.
 
 ### 6. Enforce the deployment boundary
 
-- Keep the API at one instance while collaboration coordination is process-local.
-- Document and enforce this constraint in deployment configuration or startup checks before external use.
-- Do not horizontally scale the API until tickets, room queues, and rate limits are coordinated across instances.
+- Keep the API at one instance while tickets, room queues, connection caps and rate limits are process-local.
+- Enforce this in deployment configuration or a startup check before external use. Not done yet.
 
-### 7. Audit onboarding and bootstrap
+### 7. Fix onboarding and bootstrap
 
-- Confirm Cognito managed login, callback, and sign-out configuration match the application environment.
-- Decide and verify the user-registration policy.
-- Ensure first-user ownership bootstrap cannot be used to claim an unintended empty production world.
+- Self sign-up is now disabled in the Cognito pool (`AllowAdminCreateUserOnly: true`); users are created by an administrator.
+- The first authenticated subject to reach a world with no members still becomes its owner. Replace or constrain this before self sign-up is re-enabled or a production world is created.
+- Non-members who call any authenticated route get a `users` row; decide whether that is acceptable.
 
 ### 8. Finish product and release checks
 
-- Test authenticated and viewer experiences at desktop and mobile widths, including keyboard navigation and reduced motion.
+- Test authenticated and viewer experiences at desktop and mobile widths (1180, 950, 760, 450 px), including keyboard navigation and reduced motion.
+- Provider failures: a CoinGecko request that timed out threw instead of returning `provider_error`. Handle provider network errors explicitly on every provider route.
 - Complete and verify a run-comparison experience that makes differences in assumptions, inputs, and model versions explicit.
 - Decide whether to remove the unused chart-draw keyframe or apply a restrained chart entrance that honors reduced motion.
-- Analyze the production bundle. Vite currently warns that the main JavaScript chunk is about 894 kB after minification.
-- Reconcile all API read/write access with [product.md](./product.md)'s permission matrix.
+- Analyze the production bundle (about 894 kB minified).
 - Inspect provider freshness and failure states using real responses.
-- Confirm Devnet verification against a finalized transaction and a matching stored manifest; do not describe an unverified submission as verified.
+
+## Suggested order
+
+1. Single-instance enforcement and the first-owner bootstrap fix (code-only, security-relevant).
+2. The end-to-end research workflow with the real account, including the browser wallet signing path.
+3. Attestation status recording and the in-app verifier.
+4. Repeatable collaboration evidence run and isolation of probe data in the shared database.
+5. Provider-failure handling, then accessibility, mobile, and performance checks before any production-readiness claim.
+
+## Environment changes made outside the repository
+
+- Cognito pool `us-east-1_JS5cNgdMH`: self sign-up disabled; one administrator-created user. App client: `http://127.0.0.1:5174/auth/callback` and `http://127.0.0.1:5174/` added alongside the 5173 addresses (port 5173 was in use by another project). Before/after configuration is kept outside the repository.
+- A throwaway Devnet wallet key is stored outside the repository (`~/.cache/market-worlds-devnet/`, mode 0600) and holds Devnet test SOL only.
 
 ## Repository and data handling cautions
 
-- The Market Worlds repository currently has no baseline commit/HEAD and project files appear untracked. Audit the exact project boundary before staging; do not stage a parent repository wholesale.
+- The baseline commit is `32edb58` (34 files). `.env`, `node_modules/` and `dist/` are ignored. Review new files before staging; do not stage a parent repository wholesale.
 - Do not commit `.env` or provider credentials.
 - Do not clean the current shared database by truncating `y_updates` or deleting unknown rows. Use a disposable database for tests and demonstrations.
 
