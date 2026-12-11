@@ -161,7 +161,7 @@ With the real account and a disposable database: create an investigation, captur
 ### 5. Produce clean, repeatable security evidence
 
 - Done: `npm run evidence:collaboration -- <report.json>` runs 28 collaboration checks against its own API on a disposable database and writes a JSON report. Recorded run: `docs/evidence/collaboration-2026-12-11.json` (28/28, commit `89de7c4`, synthetic data). It covers tickets, first-frame authentication, replay and timeout, serialization across writers, persist-before-broadcast, replay before admission and after an API restart, viewer refusal, live and idle revocation, malformed and oversized frames, and the 20-per-second update limit. It passed three times on one database; with the viewer write check removed from the server, exactly the three viewer checks failed. It covers one API process only.
-- Identify and isolate synthetic/probe rows in the shared database. Do not truncate `y_updates` or delete collaboration history.
+- Identified (read-only, 2026-12-11): every row in the shared database is development or probe data, including three probe identities that are world owners and an attestation registered with signer `test`. All stored hashes still recompute. Details and isolation options: `docs/evidence/shared-db-inventory-2026-12-11.md`. Isolation is not done; it needs a decision. Do not truncate `y_updates` or delete collaboration history.
 - Done: a branch must state `assumptions.reserveHaircutPercent` (0-90), and runs take the haircut from the branch. A request may repeat the value; a different one is refused with `assumption_mismatch` (409). Verified live by `npm run probe:research-workflow` (34 checks).
 
 ### 6. Enforce the deployment boundary
@@ -192,7 +192,7 @@ With the real account and a disposable database: create an investigation, captur
 
 1. The end-to-end research workflow with the real account, including the browser wallet signing path.
 2. A browser pass of "Check confirmation" after a real Phantom submission.
-3. Isolation of probe data in the shared database.
+3. Decide how to isolate the shared development database (options in the inventory); create demonstration data in a fresh database.
 4. Accessibility, mobile, reduced-motion and performance checks before any production-readiness claim.
 
 ## Environment changes made outside the repository
