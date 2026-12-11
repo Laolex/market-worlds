@@ -262,7 +262,7 @@ The current CSS motion includes:
 - slow `edge-flow` dash movement to distinguish map relationships;
 - a restrained repeating `selected-ring` around the selected node;
 - hover/active transitions for map nodes and actions;
-- The CSS defines a `chart-draw` keyframe, but it is not currently applied to the rendered hourly chart.
+- A one-time `chart-draw` entrance (700 ms) on the hourly volume line when a pool's chart first appears or another pool is chosen; it does not replay when the same pool's data refreshes, finishes instantly under reduced motion, and leaves the line fully visible if animation is disabled.
 
 Keep motion brief and bounded, avoid adding perpetual animation to static data panels, and make graph movement subtle enough not to imply live price movement or causation. The `prefers-reduced-motion: reduce` rule must continue to disable smooth scrolling and collapse animation/transition duration. Any new animation needs a reduced-motion behavior and a clear user-facing purpose.
 

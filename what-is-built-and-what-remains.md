@@ -117,7 +117,7 @@ Use the screenshot and posts as design references, not as requirements to reprod
 - Slow dashed relationship-edge animation.
 - Repeating selected-node ring and hover feedback.
 - Global `prefers-reduced-motion` override.
-- A `chart-draw` keyframe exists in CSS but is unused; do not describe the current chart as animated.
+- A one-time `chart-draw` entrance (700 ms) on the hourly volume line when a pool's chart first appears or another pool is chosen; it does not replay when the same pool's data refreshes, finishes instantly under reduced motion, and leaves the line fully visible if animation is disabled.
 
 Before extending motion, confirm it communicates hierarchy, a state change, a relationship, or interaction feedback. Keep map positions and market values stable; the graph animation must not suggest live price movement or causation. Check reduced-motion and mobile behavior for every new effect.
 
@@ -184,7 +184,7 @@ With the real account and a disposable database: create an investigation, captur
 - Not covered by automation: screen-reader wording and reading order, meaning carried by colour alone, the viewer's view, and the public verifier with a real "verified" result. These need a person.
 - Provider failures: a CoinGecko request that timed out threw instead of returning `provider_error`. Handle provider network errors explicitly on every provider route.
 - Done: the experiment panel shows the pool's run history (`GET /api/worlds/:worldId/runs?poolAddress=`, read access) compared with the newest run. Differences in snapshot, reserve, 24h volume, haircut and model version are highlighted and spelled out; missing values stay "missing". Verified through the API with two synthetic snapshots; the table itself has not been checked in a browser with live provider data.
-- Decide whether to remove the unused chart-draw keyframe or apply a restrained chart entrance that honors reduced motion.
+- Done: the `chart-draw` entrance is applied to the hourly volume line (see the motion inventory). Verified in Chrome: it draws on first view and on a pool change, not on refresh of the same pool, is complete at once under reduced motion, and stays visible with animation disabled.
 - Done: the Solana signing code is loaded only when a package is signed. Main bundle 664 kB → 401 kB minified (198 → 120 kB gzip); the signing chunk is 265 kB. Vite no longer warns about chunk size. Measured 2026-12-11; the 894 kB figure recorded earlier predates later changes. Remaining large parts of the main bundle are React DOM and Yjs, which the dashboard needs on load.
 - Inspect provider freshness and failure states using real responses.
 

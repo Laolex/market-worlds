@@ -612,6 +612,9 @@ button:disabled { opacity: .48; cursor: not-allowed !important; }
   stroke-width: 3;
   stroke-linecap: round;
   stroke-linejoin: round;
+  stroke-dasharray: 1;
+  stroke-dashoffset: 0;
+  animation: chart-draw 700ms cubic-bezier(.2, .7, .2, 1) backwards;
 }
 .volume-history-point { fill: var(--accent); stroke: #0b1c28; stroke-width: 2; }
 .chart-empty { display: grid; place-items: center; height: 85px; color: #a0b2ba; font-size: 9px; text-align: center; }
@@ -967,6 +970,10 @@ button:disabled { opacity: .48; cursor: not-allowed !important; }
   0% { opacity: .58; transform: scale(.78); }
   100% { opacity: 0; transform: scale(1.7); }
 }
+/* Draws the hourly volume line once when a pool's chart appears. The hidden start
+   lives only in the keyframe, so the line is fully visible if animation is off;
+   under reduced motion the global rule above finishes it instantly. */
 @keyframes chart-draw {
+  from { stroke-dashoffset: 1; }
   to { stroke-dashoffset: 0; }
 }

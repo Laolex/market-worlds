@@ -1425,7 +1425,12 @@ function App() {
                         aria-label="Hourly trading volume history in US dollars"
                       >
                         <path d="M0 112H700 M0 74H700 M0 37H700" className="chart-gridline" />
-                        {volumeHistoryPath && <path d={volumeHistoryPath} className="volume-history-line" />}
+                        {volumeHistoryPath && (
+                          // pathLength="1" lets the CSS draw-in work for any line length. Keyed by pool so it
+                          // redraws when a different pool is chosen, not when the same pool's data refreshes.
+                          <path key={selected?.attributes.address ?? "none"} d={volumeHistoryPath}
+                            pathLength={1} className="volume-history-line" />
+                        )}
                         {volumeHistoryPoints.map((point) => (
                           <circle
                             key={point.timestamp}
