@@ -12,7 +12,7 @@ Since the previous update (2026-12-07): viewer read access is fixed, unauthentic
 
 Single-instance enforcement, an explicit first owner, provider-failure handling, branch-bound run inputs and attestation confirmation were added on 2026-12-10 and 2026-12-11. The authenticated research workflow is verified end to end through the API with real provider data.
 
-Still open before V1: the browser pass of the workflow with a real account, the Phantom browser signing path, a repeatable collaboration evidence run, isolation of probe data in the shared database, and the accessibility/mobile/provider-failure checks. See "Remaining before calling V1 complete".
+Still open before V1: the browser pass of the workflow with a real account, the Phantom browser signing path, isolation of probe data in the shared database, and the accessibility/mobile/provider-failure checks. See "Remaining before calling V1 complete".
 
 ## Built
 
@@ -160,8 +160,7 @@ With the real account and a disposable database: create an investigation, captur
 
 ### 5. Produce clean, repeatable security evidence
 
-- Package the collaboration checks (persistence, replay, serialization, revocation, malformed frames) as one repeatable script against a disposable database, with recorded output.
-- Re-test the authenticated update-flood limit (20 per second per user) live.
+- Done: `npm run evidence:collaboration -- <report.json>` runs 28 collaboration checks against its own API on a disposable database and writes a JSON report. Recorded run: `docs/evidence/collaboration-2026-12-11.json` (28/28, commit `89de7c4`, synthetic data). It covers tickets, first-frame authentication, replay and timeout, serialization across writers, persist-before-broadcast, replay before admission and after an API restart, viewer refusal, live and idle revocation, malformed and oversized frames, and the 20-per-second update limit. It passed three times on one database; with the viewer write check removed from the server, exactly the three viewer checks failed. It covers one API process only.
 - Identify and isolate synthetic/probe rows in the shared database. Do not truncate `y_updates` or delete collaboration history.
 - Done: a branch must state `assumptions.reserveHaircutPercent` (0-90), and runs take the haircut from the branch. A request may repeat the value; a different one is refused with `assumption_mismatch` (409). Verified live by `npm run probe:research-workflow` (34 checks).
 
@@ -191,8 +190,8 @@ With the real account and a disposable database: create an investigation, captur
 
 1. The end-to-end research workflow with the real account, including the browser wallet signing path.
 2. A browser pass of "Check confirmation" after a real Phantom submission.
-3. Repeatable collaboration evidence run and isolation of probe data in the shared database.
-4. Provider-failure handling, then accessibility, mobile, and performance checks before any production-readiness claim.
+3. Isolation of probe data in the shared database.
+4. Accessibility, mobile, reduced-motion and performance checks before any production-readiness claim.
 
 ## Environment changes made outside the repository
 
@@ -204,13 +203,3 @@ With the real account and a disposable database: create an investigation, captur
 - The baseline commit is `32edb58` (34 files). `.env`, `node_modules/` and `dist/` are ignored. Review new files before staging; do not stage a parent repository wholesale.
 - Do not commit `.env` or provider credentials.
 - Do not clean the current shared database by truncating `y_updates` or deleting unknown rows. Use a disposable database for tests and demonstrations.
-
-## Suggested order
-
-1. Correct viewer read authorization and add targeted route tests.
-2. Complete the authenticated Cognito workflow in a controlled/disposable environment.
-3. Verify Devnet attestation and verification with a finalized transaction.
-4. Add connection caps and run live burst/resource tests.
-5. Run clean, repeatable security tests on a disposable database and document evidence.
-6. Enforce single-instance deployment and review registration/bootstrap.
-7. Complete accessibility, mobile, performance, and repository-baseline checks before any production-readiness claim.
