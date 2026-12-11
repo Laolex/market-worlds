@@ -12,7 +12,8 @@
     "probe:ws-burst": "tsx scripts/ws-burst-probe.ts",
     "probe:devnet-attestation": "tsx scripts/devnet-attestation-check.ts",
     "probe:research-workflow": "tsx scripts/research-workflow-check.ts",
-    "probe:verifier-browser": "tsx scripts/verifier-browser-check.ts"
+    "probe:verifier-browser": "tsx scripts/verifier-browser-check.ts",
+    "evidence:collaboration": "tsx scripts/collaboration-evidence.ts"
   },
   "dependencies": {
     "@solana/spl-memo": "^0.2.5",

@@ -1,0 +1,184 @@
+{
+  "kind": "market-worlds collaboration evidence",
+  "synthetic": true,
+  "commit": "89de7c4",
+  "run": "rmxiy7nvi",
+  "startedAt": "2026-12-11T12:14:43.100Z",
+  "finishedAt": "2026-12-11T12:15:19.261Z",
+  "database": "disposable (development auth)",
+  "result": "PASS",
+  "passed": 28,
+  "failed": 0,
+  "checks": [
+    {
+      "name": "a non-member cannot obtain a collaboration ticket",
+      "ok": true,
+      "detail": 403
+    },
+    {
+      "name": "a member obtains a ticket over authenticated HTTP",
+      "ok": true
+    },
+    {
+      "name": "the ticket response is marked no-store",
+      "ok": true,
+      "detail": "no-store"
+    },
+    {
+      "name": "a ticket in the URL is refused before the socket opens",
+      "ok": true
+    },
+    {
+      "name": "authenticating with the ticket in the first frame admits the client",
+      "ok": true
+    },
+    {
+      "name": "a used ticket cannot be replayed",
+      "ok": true,
+      "detail": {
+        "code": 1008,
+        "reason": "Invalid or expired ticket"
+      }
+    },
+    {
+      "name": "a ticket is bound to its world",
+      "ok": true,
+      "detail": {
+        "code": 1008,
+        "reason": "Invalid or expired ticket"
+      }
+    },
+    {
+      "name": "a binary frame before authentication is refused",
+      "ok": true,
+      "detail": {
+        "code": 1008,
+        "reason": "Authentication must be the first message"
+      }
+    },
+    {
+      "name": "an unauthenticated connection is closed after the authentication timeout",
+      "ok": true,
+      "detail": {
+        "code": 1008,
+        "reason": "Authentication required"
+      }
+    },
+    {
+      "name": "two concurrent writers converge on all 20 changes and on the same full document",
+      "ok": true,
+      "detail": {
+        "owner": 20,
+        "editor": 20
+      }
+    },
+    {
+      "name": "every accepted change was persisted, once",
+      "ok": true,
+      "detail": {
+        "persisted": 20
+      }
+    },
+    {
+      "name": "neither writer was disconnected by normal traffic",
+      "ok": true
+    },
+    {
+      "name": "a client joining later receives every persisted change before it can write",
+      "ok": true
+    },
+    {
+      "name": "a viewer can read the shared notes",
+      "ok": true
+    },
+    {
+      "name": "a viewer's write is refused and the viewer disconnected",
+      "ok": true,
+      "detail": {
+        "code": 1008,
+        "reason": "World write permission required"
+      }
+    },
+    {
+      "name": "the viewer's change was not persisted",
+      "ok": true
+    },
+    {
+      "name": "the viewer's change was not broadcast",
+      "ok": true
+    },
+    {
+      "name": "a revoked member is disconnected",
+      "ok": true,
+      "detail": {
+        "code": 1008,
+        "reason": "World membership revoked",
+        "afterMs": 165
+      }
+    },
+    {
+      "name": "a write sent after revocation is neither persisted nor broadcast",
+      "ok": true
+    },
+    {
+      "name": "an idle revoked member is disconnected by the periodic recheck",
+      "ok": true,
+      "detail": {
+        "code": 1008,
+        "reason": "World membership revoked"
+      }
+    },
+    {
+      "name": "a malformed Yjs update closes the connection with 1007",
+      "ok": true,
+      "detail": {
+        "code": 1007,
+        "reason": "Malformed Yjs update"
+      }
+    },
+    {
+      "name": "the malformed update was not persisted",
+      "ok": true
+    },
+    {
+      "name": "a frame over 64 KiB closes the connection with 1009",
+      "ok": true,
+      "detail": {
+        "code": 1009,
+        "reason": ""
+      }
+    },
+    {
+      "name": "the API keeps serving after an oversized frame",
+      "ok": true
+    },
+    {
+      "name": "30 updates in a burst trip the 20-per-second limit (1013)",
+      "ok": true,
+      "detail": {
+        "code": 1013,
+        "reason": "Update rate limit exceeded"
+      }
+    },
+    {
+      "name": "no more than 20 of the burst were persisted",
+      "ok": true,
+      "detail": {
+        "persisted": 1
+      }
+    },
+    {
+      "name": "after an API restart, a new client receives the same state, rebuilt from persisted updates",
+      "ok": true,
+      "detail": {
+        "expected": 109,
+        "restored": 109
+      }
+    },
+    {
+      "name": "collaboration history was only appended to, never removed",
+      "ok": true
+    }
+  ],
+  "limits": "Single API process. Tickets, queues and rate limits are process-local; this run says nothing about more than one instance."
+}
