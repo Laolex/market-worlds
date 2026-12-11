@@ -6,13 +6,13 @@
 
 ## Status summary
 
-Market Worlds has a working data-driven dashboard and a substantial research workflow implemented. The build passes and the test suite has 131 passing tests. This is a development milestone, not a production-readiness sign-off.
+Market Worlds has a working data-driven dashboard and a substantial research workflow implemented. The build passes and the test suite has 140 passing tests. This is a development milestone, not a production-readiness sign-off.
 
 Since the previous update (2026-12-07): viewer read access is fixed, unauthenticated WebSocket use is capped and burst-tested, the attestation verifier was corrected and checked against a finalized Devnet transaction, and the Cognito browser sign-in was hardened and exercised end to end with a real account. The baseline commit exists (`32edb58`).
 
 Single-instance enforcement, an explicit first owner, provider-failure handling, branch-bound run inputs and attestation confirmation were added on 2026-12-10 and 2026-12-11. The authenticated research workflow is verified end to end through the API with real provider data.
 
-Still open before V1: the browser pass of the workflow with a real account and the in-app verifier, the Phantom browser signing path, a repeatable collaboration evidence run, isolation of probe data in the shared database, and the accessibility/mobile/provider-failure checks. See "Remaining before calling V1 complete".
+Still open before V1: the browser pass of the workflow with a real account, the Phantom browser signing path, a repeatable collaboration evidence run, isolation of probe data in the shared database, and the accessibility/mobile/provider-failure checks. See "Remaining before calling V1 complete".
 
 ## Built
 
@@ -77,7 +77,7 @@ Still open before V1: the browser pass of the workflow with a real account and t
 Command results as of 2026-12-10:
 
 - `npm run build`: passes (Vite still warns that the main chunk is about 894 kB).
-- `npm test`: 131/131 pass. New since the last update: provider failure handling, branch assumptions and run inputs, attestation confirmation, startup guards (instance lock, bootstrap owner), route access matrix and route audit, connection limits and ticket sweep, attestation and memo parsing, the server token lifecycle (rejections, JWKS caching, rotation, issuer outage), and the client OIDC module (including the RFC 7636 PKCE vector).
+- `npm test`: 140/140 pass. New since the last update: verifier presentation, provider failure handling, branch assumptions and run inputs, attestation confirmation, startup guards (instance lock, bootstrap owner), route access matrix and route audit, connection limits and ticket sweep, attestation and memo parsing, the server token lifecycle (rejections, JWKS caching, rotation, issuer outage), and the client OIDC module (including the RFC 7636 PKCE vector).
 - Mutation checks: each security fix was reverted in turn and the relevant tests failed, then the file was restored.
 
 Live checks (disposable PostgreSQL containers only; the shared database was not used):
@@ -134,7 +134,7 @@ Before extending motion, confirm it communicates hierarchy, a state change, a re
 3. Keep the product permission matrix, honest-data rules, snapshot provenance, and explicit attestation limitations intact.
 4. Do not use the current shared database for unapproved writes or destructive cleanup. Use a disposable database for workflow and security tests.
 5. Review new files before staging; the baseline commit exists.
-6. Run `npm run build` and `npm test` for code changes. Current baseline: build passes, 131 tests pass, and the main client bundle emits a size warning.
+6. Run `npm run build` and `npm test` for code changes. Current baseline: build passes, 140 tests pass, and the main client bundle emits a size warning.
 
 ## Remaining before calling V1 complete
 
@@ -155,7 +155,7 @@ With the real account and a disposable database: create an investigation, captur
 ### 4. Finish the attestation record
 
 - Done: `POST /api/attestations/:id/confirm` (authenticated, write role) records `verified` and `confirmed_at` only when the attestation's own registered transaction is finalized, its memo commits to this attestation's manifest hash, the stored manifest still hashes to it, and the fee payer is the registered wallet. The public verifier stays read-only, and a verified attestation can no longer be re-registered. Verified live: a real finalized Devnet memo for a different package was reported as `memo_mismatch` and nothing was recorded. The verified path itself is covered by unit tests; it has not yet been exercised with a real matching transaction through this route.
-- Add a verifier screen in the client; only the API route exists.
+- Done: a public verifier page at `/verify` and `/verify/<signature or attestation id>` (no sign-in). Every outcome has its own plain-language reading, unknown results are never shown as success, and the integrity-only limitation is always shown. The attestation panel links to it and offers "Check confirmation" after submission, which calls the confirm route and shows the result. Verified in headless Chrome by `npm run probe:verifier-browser` (18 checks, including a real finalized Devnet memo, keyboard entry and 360/450 px widths). The "Check confirmation" button has not been exercised in a browser yet (the dashboard needs a provider key in the check's environment), and the verified presentation is covered by unit tests only.
 - Canonical JSON sorts keys with `localeCompare`, so the hash depends on locale ordering. Changing it needs a new schema version.
 
 ### 5. Produce clean, repeatable security evidence
@@ -190,7 +190,7 @@ With the real account and a disposable database: create an investigation, captur
 ## Suggested order
 
 1. The end-to-end research workflow with the real account, including the browser wallet signing path.
-2. The in-app verifier screen, and a client action that calls confirm after a finalized submission.
+2. A browser pass of "Check confirmation" after a real Phantom submission.
 3. Repeatable collaboration evidence run and isolation of probe data in the shared database.
 4. Provider-failure handling, then accessibility, mobile, and performance checks before any production-readiness claim.
 

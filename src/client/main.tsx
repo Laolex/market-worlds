@@ -38,6 +38,13 @@ import {
   storeTokens,
   type OidcConfig
 } from "./oidc.ts";
+import { VerificationPanel, VerifierPage } from "./verifier.tsx";
+import {
+  confirmationAction,
+  describeVerification,
+  verifierReference,
+  type VerificationView
+} from "./verification.ts";
 import "./styles.css";
 
 declare global {
@@ -76,7 +83,8 @@ type ResearchAction =
   | "hypothesis"
   | "publish"
   | "attestation"
-  | "signing";
+  | "signing"
+  | "confirming";
 
 type InvestigationRecord = {
   id: string;
@@ -225,7 +233,13 @@ async function requestJson<T>(
       investigation_not_found: "The investigation could not be found.",
       invalid_pool_address: "The selected pool address is invalid.",
       invalid_hypothesis: "Provide both a hypothesis and its confidence basis.",
-      invalid_conclusion: "Write a conclusion before publishing."
+      invalid_conclusion: "Write a conclusion before publishing.",
+      attestation_not_submitted: "Sign and submit the package before checking its confirmation.",
+      attestation_already_verified: "This package is already recorded as verified.",
+      attestation_changed: "The attestation changed while it was being checked. Reload and try again.",
+      rpc_unavailable: "Solana Devnet could not be reached. Try again in a minute.",
+      rate_limited: "Too many checks right now. Wait a minute and try again.",
+      assumption_mismatch: "A run must use its branch's stated haircut."
     };
     throw new Error(knownErrors[code] ?? `${action} failed (HTTP ${response.status}).`);
   }
@@ -404,6 +418,7 @@ function App() {
   const [experimentsByPool, setExperimentsByPool] = useState<Record<string, ExperimentRecord>>({});
   const [researchAction, setResearchAction] = useState<ResearchAction | null>(null);
   const [researchError, setResearchError] = useState("");
+  const [confirmation, setConfirmation] = useState<{ attestationId: string; view: VerificationView } | null>(null);
   const [investigationsLoading, setInvestigationsLoading] = useState(false);
 
   const refreshInvestigations = useCallback(async () => {
@@ -1056,6 +1071,19 @@ function App() {
     });
   }
 
+  async function checkConfirmation() {
+    if (!activeAttestation?.transactionSignature) return;
+    const attestation = activeAttestation;
+    await withResearchAction("confirming", async () => {
+      const payload = await requestJson<Record<string, unknown>>(
+        `/api/attestations/${attestation.id}/confirm`,
+        { method: "POST", headers: authHeaders() },
+        "Checking the Devnet confirmation"
+      );
+      setConfirmation({ attestationId: attestation.id, view: describeVerification(payload) });
+      await refreshInvestigations();
+    });
+  }
   async function signIn() {
     const config = cognitoConfig();
     if (!config) {
@@ -1741,7 +1769,16 @@ function App() {
                   {researchAction === "experiment" ? "Running..." : "Run experiment"}
                 </button>
                 {activeAttestationIsCurrent && activeAttestation?.transactionSignature
-                  ? <span className="submitted-label"><CheckCircle size={13} weight="regular" aria-hidden="true" /> Devnet memo submitted</span>
+                  ? (confirmationAction(activeAttestation).kind === "verified"
+                    ? <span className="submitted-label"><CheckCircle size={13} weight="regular" aria-hidden="true" /> Verified on Devnet</span>
+                    : <>
+                      <span className="submitted-label"><CheckCircle size={13} weight="regular" aria-hidden="true" /> Devnet memo submitted</span>
+                      <button className="text-action" onClick={() => void checkConfirmation()}
+                        disabled={!authenticated || researchAction !== null || investigationsLoading}
+                      >
+                        {researchAction === "confirming" ? "Checking Devnet..." : "Check confirmation"}
+                      </button>
+                    </>)
                   : <button className="text-action" onClick={() => authenticated
                     ? void (activeAttestationIsCurrent && activeAttestation ? signAttestation() : prepareAttestation())
                     : void signIn()}
@@ -1762,7 +1799,14 @@ function App() {
                   SHA-256 {activeAttestation.manifestHash.slice(0, 20)}…
                   {" · "}{activeAttestation.network}
                   {!activeAttestationIsCurrent ? " · Outdated" : ""}
+                  {activeAttestation.transactionSignature && (
+                    <>{" · "}<a className="verifier-link" href={`/verify/${activeAttestation.transactionSignature}`}
+                      target="_blank" rel="noreferrer">Open public verifier</a></>
+                  )}
                 </small>
+              )}
+              {confirmation && confirmation.attestationId === activeAttestation?.id && (
+                <VerificationPanel view={confirmation.view} />
               )}
               {activeExperimentResult && !activeExperimentAttached && activeInvestigation && (
                 <small className="action-hint">Attach this result to the investigation before preparing its package.</small>
@@ -1785,4 +1829,5 @@ function App() {
 
 const root = globalThis.__marketWorldsRoot ?? createRoot(document.getElementById("root")!);
 globalThis.__marketWorldsRoot = root;
-root.render(<React.StrictMode><App /></React.StrictMode>);
+// The public verifier is its own page; everything else is the dashboard.
+root.render(<React.StrictMode>{verifierReference(location.pathname) ? <VerifierPage /> : <App />}</React.StrictMode>);
