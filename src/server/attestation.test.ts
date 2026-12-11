@@ -2,8 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { Keypair, PublicKey, TransactionInstruction, TransactionMessage } from "@solana/web3.js";
 import { createMemoInstruction } from "@solana/spl-memo";
+import fs from "node:fs";
 import {
   canonicalJson,
+  confirmationFor,
   extractMemoDigest,
   looksLikeTransactionSignature,
   looksLikeWalletAddress,
@@ -261,4 +263,64 @@ test("verify id: unknown id, tampered manifest, unsubmitted and registered cases
 
 test("recomputeManifestHash matches the hash the server stores at prepare time", () => {
   assert.equal(recomputeManifestHash(row()), HASH);
+});
+
+// ---------------------------------------------------------------------------
+// Recording a confirmation (POST /api/attestations/:id/confirm)
+// ---------------------------------------------------------------------------
+
+test("confirm: a finalized memo for this package from the registered wallet is recorded", () => {
+  const { result, record } = confirmationFor(row(), finalized(memoTx()));
+  assert.equal(result.result, "verified");
+  assert.equal(record, true);
+});
+
+test("confirm: a memo for a different package is reported as memo_mismatch and never recorded", () => {
+  const otherHash = sha256Hex("some other package");
+  // Even when that other package is registered too, it is not this attestation's.
+  const { result, record } = confirmationFor(row(), finalized(memoTx(otherHash)));
+  assert.equal(result.result, "memo_mismatch");
+  assert.equal(result.expectedDigest, HASH);
+  assert.equal(record, false);
+});
+
+test("confirm: verified integrity from a different wallet is not recorded", () => {
+  const { result, record } = confirmationFor(row(), finalized(memoTx(HASH, { feePayer: otherWallet })));
+  assert.equal(result.result, "verified");
+  assert.equal(result.signerMatchesRegistration, false);
+  assert.equal(record, false);
+});
+
+test("confirm: unsubmitted, unfinalized, failed, tampered or unregistered-signer cases are not recorded", () => {
+  const cases: Array<[string, StoredAttestation, ChainLookup]> = [
+    ["no transaction", row({ transaction_signature: null, signer: null }), finalized(memoTx())],
+    ["not found yet", row(), { status: null, transaction: null }],
+    ["confirmed only", row(), finalized(memoTx(), { confirmationStatus: "confirmed" })],
+    ["failed", row(), finalized(memoTx(), { failed: true })],
+    ["tampered manifest", row({ canonical_manifest: { changed: true } }), finalized(memoTx())],
+    ["no registered signer", row({ signer: null }), finalized(memoTx())],
+    ["no memo", row(), finalized(onChain([new TransactionInstruction({ programId: PublicKey.default, keys: [], data: Buffer.from([0]) })]))]
+  ];
+  for (const [name, attestation, chain] of cases) {
+    const { result, record } = confirmationFor(attestation, chain);
+    assert.equal(record, false, name);
+    assert.notEqual(result.result === "verified" && record, true, name);
+  }
+});
+
+test("index.ts: confirm is write-gated and the only writer of verified; register cannot replace a verified record", () => {
+  const source = fs.readFileSync(new URL("./index.ts", import.meta.url), "utf8");
+  const confirm = source.slice(source.indexOf('app.post("/api/attestations/:id/confirm"'));
+  const confirmBody = confirm.slice(0, confirm.indexOf("\nasync function loadRoomDoc"));
+  assert.match(confirmBody, /requireAuthenticated/);
+  assert.match(confirmBody, /ensureWorldWriteAccess\(/);
+  assert.match(confirmBody, /confirmationFor\(row, chain\)/);
+  const recordAt = confirmBody.indexOf("status='verified'");
+  assert.ok(recordAt > confirmBody.indexOf("if (!record)"), "the write must come after the record decision");
+  assert.equal((source.match(/status='verified'/g) ?? []).length, 1, "no other code path may record verified");
+  const verify = source.slice(source.indexOf('app.get("/api/verify/:reference"'));
+  const verifyBody = verify.slice(0, verify.indexOf("\napp."));
+  assert.doesNotMatch(verifyBody, /UPDATE|INSERT/, "the public verifier stays read-only");
+  const register = source.slice(source.indexOf('app.post("/api/attestations/:id/register"'));
+  assert.match(register.slice(0, register.indexOf("\napp.")), /status <> 'verified'/);
 });

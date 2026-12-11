@@ -175,3 +175,30 @@ export function verifyByTransaction(
       : INTEGRITY_ONLY
   };
 }
+
+/**
+ * Whether a registered attestation may be recorded as verified.
+ *
+ * Only the transaction registered for this attestation is checked, and its
+ * memo must commit to this attestation's own manifest hash (not merely to some
+ * registered manifest). It is recorded only when the transaction is finalized,
+ * the stored manifest still hashes to the memo, and the on-chain fee payer is
+ * the wallet registered for it. Anything else is reported and not recorded.
+ */
+export function confirmationFor(
+  row: StoredAttestation,
+  chain: ChainLookup
+): { result: VerificationResult; record: boolean } {
+  if (!row.transaction_signature) {
+    return { record: false, result: { result: "not_submitted", network: "devnet",
+      clearLimitations: "No Devnet transaction has been registered for this attestation." } };
+  }
+  const digest = chain.transaction ? extractMemoDigest(chain.transaction).digest : null;
+  if (digest !== null && digest !== row.manifest_hash) {
+    return { record: false, result: { result: "memo_mismatch", network: "devnet",
+      transactionSignature: row.transaction_signature, memoDigest: digest, expectedDigest: row.manifest_hash,
+      clearLimitations: "The registered transaction commits to a different package than this attestation." } };
+  }
+  const result = verifyByTransaction(row.transaction_signature, chain, [row]);
+  return { result, record: result.result === "verified" && result.signerMatchesRegistration === true };
+}

@@ -11,9 +11,12 @@
  * SYNTHETIC) and makes a handful of provider requests. Publication rules beyond
  * the happy path are owned by the A1.0 work and are not asserted here.
  *
- * Lines starting "PROBE ok"/"PROBE FAIL" are assertions; "PROBE FINDING" lines
- * report known open issues without failing the run.
+ * Lines starting "PROBE ok"/"PROBE FAIL" are assertions.
+ *
+ * Step 11 reads one public Devnet transaction (read-only, no wallet, nothing is
+ * submitted): the finalized memo recorded on 2026-12-07 for a synthetic package.
  */
+const KNOWN_DEVNET_MEMO_TX = "SWnGtxhqYyagFSRQrYjiT4xBaS67MjyVtm64EptMeN47cT5huGdLx3LCBLq1T2JLFBUU8Ue72GaDySokCrHY63j";
 import pg from "pg";
 import { canonicalJson, sha256Hex } from "../src/server/attestation.ts";
 
@@ -26,7 +29,6 @@ function check(condition: boolean, message: string): void {
   console.log(`PROBE ${condition ? "ok  " : "FAIL"}: ${message}`);
   if (!condition) failures.push(message);
 }
-const finding = (message: string) => console.log(`PROBE FINDING: ${message}`);
 
 type Json = Record<string, any>;
 async function call(method: string, path: string, body?: unknown, user = "dev-user"): Promise<{ status: number; body: Json }> {
@@ -82,6 +84,9 @@ async function main(): Promise<void> {
       "the stored snapshot recomputes to the same hash");
 
     // 4. Branch and experiment run.
+    const noAssumption = await call("POST", `/api/snapshots/${snapshot.id}/branches`, { name: "no stated haircut" });
+    check(noAssumption.status === 400 && noAssumption.body.error === "invalid_assumptions",
+      "a branch without a stated reserve haircut is refused");
     const branch = await must("POST", `/api/snapshots/${snapshot.id}/branches`,
       { name: "25 percent reserve stress", assumptions: { reserveHaircutPercent: 25 } });
     const branchId: string = branch.branch.id;
@@ -99,15 +104,17 @@ async function main(): Promise<void> {
     check(canonicalJson(run2.inputs) === canonicalJson(run1.inputs) && run2.inputsHash === run1.inputsHash,
       "a later sync does not change the inputs of a run on the frozen snapshot");
 
-    // 6. Known open item: branch assumptions and the run parameter are separate.
+    // 6. A run cannot contradict its branch's stated assumption.
     const divergent = await call("POST", `/api/branches/${branchId}/runs`, { reserveHaircutPercent: 50 });
-    if (divergent.status === 200) {
-      finding("a branch whose stated assumption is a 25% haircut accepted a 50% run without complaint (assumptions and run inputs can diverge)");
-    } else {
-      line("divergent run refused", divergent.status);
-    }
+    check(divergent.status === 409 && divergent.body.error === "assumption_mismatch" &&
+      divergent.body.branchReserveHaircutPercent === 25 && divergent.body.requestedReserveHaircutPercent === 50,
+      "a 50% run on a branch stating 25% is refused as assumption_mismatch");
+    const omitted = await must("POST", `/api/branches/${branchId}/runs`, {});
+    check(omitted.inputs.reserveHaircutPercent === 25 && omitted.inputsHash === run1.inputsHash,
+      "a run that omits the haircut uses the branch's and reproduces the same input hash");
     const compare = await must("GET", `/api/branches/${branchId}/compare`);
-    check(Array.isArray(compare.data) && compare.data.length >= 2, "the branch's runs are listed for comparison");
+    check(Array.isArray(compare.data) && compare.data.length === 3, "the branch lists exactly its three runs, none at 50%");
+    check(compare.data.every((r: Json) => r.inputs?.reserveHaircutPercent === 25), "every recorded run on the branch used the stated haircut");
 
     // 7. Evidence and hypothesis, as the client attaches them.
     await must("POST", `/api/investigations/${investigationId}/evidence`, {
@@ -151,6 +158,26 @@ async function main(): Promise<void> {
       "the package contains the investigation's evidence and hypothesis");
     const verify = await call("GET", `/api/verify/${attestation.id}`);
     check(verify.body.result === "not_submitted", "an unsubmitted package verifies as not_submitted, never verified");
+
+    // 11. Recording confirmation: only a matching finalized memo may record "verified".
+    const early = await call("POST", `/api/attestations/${attestation.id}/confirm`);
+    check(early.status === 409 && early.body.error === "attestation_not_submitted", "confirm before registration is refused");
+    check((await call("POST", `/api/attestations/${attestation.id}/confirm`, undefined, "wf-viewer")).status === 403,
+      "a viewer cannot confirm an attestation");
+    // Register a real finalized Devnet transaction that commits to a DIFFERENT package.
+    const realSigner = "G4eDrAvtk2x8mczWYf5Z9veQdGRh8FjHGj9ybbiMod62";
+    await must("POST", `/api/attestations/${attestation.id}/register`, { signer: realSigner, signature: KNOWN_DEVNET_MEMO_TX });
+    const mismatch = await call("POST", `/api/attestations/${attestation.id}/confirm`);
+    check(mismatch.status === 200 && mismatch.body.result === "memo_mismatch" && mismatch.body.recorded === false,
+      "a finalized transaction for another package is reported as memo_mismatch and not recorded");
+    const afterMismatch = await db.query("SELECT status, confirmed_at FROM attestations WHERE id=$1", [attestation.id]);
+    check(afterMismatch.rows[0]?.status === "submitted" && afterMismatch.rows[0]?.confirmed_at === null,
+      "the stored status stays submitted with no confirmation time");
+    // The verified path, staged in the disposable database: the stored row is marked verified,
+    // and registration must then refuse to replace it.
+    await db.query("UPDATE attestations SET status='verified', confirmed_at=now() WHERE id=$1", [attestation.id]);
+    const replace = await call("POST", `/api/attestations/${attestation.id}/register`, { signer: realSigner, signature: KNOWN_DEVNET_MEMO_TX });
+    check(replace.status === 409 && replace.body.error === "attestation_already_verified", "a verified attestation cannot be re-registered");
   } finally {
     await db.end();
   }

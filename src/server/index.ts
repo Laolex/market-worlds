@@ -30,6 +30,7 @@ import {
 } from "./collaboration-security.ts";
 import { createWorldAccessGuards } from "./world-access.ts";
 import { fetchProviderJson } from "./provider.ts";
+import { resolveRunHaircut, validateBranchAssumptions } from "./experiment-inputs.ts";
 import {
   InstanceLockUnavailableError,
   acquireInstanceLock,
@@ -38,6 +39,7 @@ import {
 } from "./startup-guards.ts";
 import {
   canonicalJson,
+  confirmationFor,
   extractMemoDigest,
   looksLikeTransactionSignature,
   looksLikeWalletAddress,
@@ -45,6 +47,7 @@ import {
   sha256Hex,
   verifyByAttestationRow,
   verifyByTransaction,
+  type ChainLookup,
   type StoredAttestation
 } from "./attestation.ts";
 import {
@@ -452,13 +455,18 @@ app.post("/api/snapshots/:snapshotId/branches", requireAuthenticated, async (req
     return;
   }
   if (!(await ensureWorldWriteAccess(req as AuthenticatedRequest, res, snapshot.rows[0].world_id))) return;
+  const assumptionCheck = validateBranchAssumptions(req.body.assumptions);
+  if (!assumptionCheck.ok) {
+    res.status(400).json(assumptionCheck.body);
+    return;
+  }
   const branchId = crypto.randomUUID();
   const result = await pool.query(
     `INSERT INTO branches (id,world_id,snapshot_id,name,assumptions)
      SELECT $1,world_id,id,$2,$3::jsonb FROM snapshots WHERE id=$4
      RETURNING id,world_id,snapshot_id,name,assumptions`,
     [branchId, String(req.body.name ?? "Liquidity stress"),
-      JSON.stringify(req.body.assumptions ?? {}), req.params.snapshotId]
+      JSON.stringify(assumptionCheck.assumptions), req.params.snapshotId]
   );
   if (result.rowCount !== 1) {
     res.status(404).json({ error: "snapshot_not_found" });
@@ -477,11 +485,6 @@ app.post("/api/branches/:branchId/runs", requireAuthenticated, async (req, res) 
     return;
   }
   if (!(await ensureWorldWriteAccess(req as AuthenticatedRequest, res, branchWorld.rows[0].world_id))) return;
-  const haircutPercent = Number(req.body.reserveHaircutPercent);
-  if (!Number.isFinite(haircutPercent) || haircutPercent < 0 || haircutPercent > 90) {
-    res.status(400).json({ error: "invalid_reserve_haircut", min: 0, max: 90 });
-    return;
-  }
   const branch = await pool.query(
     `SELECT b.*,s.canonical_manifest,s.manifest_hash,s.sequence
      FROM branches b JOIN snapshots s ON s.id=b.snapshot_id
@@ -492,6 +495,13 @@ app.post("/api/branches/:branchId/runs", requireAuthenticated, async (req, res) 
     res.status(404).json({ error: "branch_not_found" });
     return;
   }
+  // The haircut is the branch's stated assumption; a request may only repeat it.
+  const resolved = resolveRunHaircut(branch.rows[0].assumptions, req.body.reserveHaircutPercent);
+  if (!resolved.ok) {
+    res.status(resolved.status).json(resolved.body);
+    return;
+  }
+  const haircutPercent = resolved.haircutPercent;
   const manifest = branch.rows[0].canonical_manifest;
   const marketInputs = manifest?.marketInputs;
   if (!marketInputs ||
@@ -769,11 +779,12 @@ app.post("/api/attestations/:id/register", requireAuthenticated, async (req, res
   const result = await pool.query(
     `UPDATE attestations
      SET signer=$1,transaction_signature=$2,status='submitted'
-     WHERE id=$3 RETURNING *`,
+     WHERE id=$3 AND status <> 'verified' RETURNING *`,
     [signer, signature, req.params.id]
   );
   if (result.rowCount !== 1) {
-    res.status(404).json({ error: "attestation_not_found" });
+    // The row exists (checked above), so a verified record is not replaced.
+    res.status(409).json({ error: "attestation_already_verified" });
     return;
   }
   res.json({ attestation: result.rows[0] });
@@ -792,20 +803,9 @@ app.get("/api/verify/:reference", async (req, res) => {
     res.json(verifyByAttestationRow((found.rows[0] as StoredAttestation | undefined) ?? null, reference));
     return;
   }
-  const connection = new Connection(clusterApiUrl("devnet"), "finalized");
-  let chain;
+  let chain: ChainLookup;
   try {
-    const status = await connection.getSignatureStatus(reference, { searchTransactionHistory: true });
-    const transaction = await connection.getTransaction(reference, {
-      commitment: "finalized",
-      maxSupportedTransactionVersion: 0
-    });
-    chain = {
-      status: status?.value
-        ? { confirmationStatus: status.value.confirmationStatus ?? null, failed: Boolean(status.value.err) }
-        : null,
-      transaction
-    };
+    chain = await lookupDevnetTransaction(reference);
   } catch {
     res.json({ result: "invalid_transaction", network: "devnet",
       transactionSignature: reference,
@@ -818,6 +818,68 @@ app.get("/api/verify/:reference", async (req, res) => {
     ? await pool.query("SELECT * FROM attestations WHERE manifest_hash=$1", [digest])
     : { rows: [] };
   res.json(verifyByTransaction(reference, chain, digestRows.rows as StoredAttestation[]));
+});
+/** Reads a transaction and its status from Devnet at finalized commitment. Throws if the RPC fails. */
+async function lookupDevnetTransaction(signature: string): Promise<ChainLookup> {
+  const connection = new Connection(clusterApiUrl("devnet"), "finalized");
+  const status = await connection.getSignatureStatus(signature, { searchTransactionHistory: true });
+  const transaction = await connection.getTransaction(signature, {
+    commitment: "finalized",
+    maxSupportedTransactionVersion: 0
+  });
+  return {
+    status: status?.value
+      ? { confirmationStatus: status.value.confirmationStatus ?? null, failed: Boolean(status.value.err) }
+      : null,
+    transaction
+  };
+}
+/**
+ * Records a registered attestation as verified, once Devnet shows a finalized
+ * transaction whose memo commits to this attestation's manifest and whose fee
+ * payer is the registered wallet. Authenticated and write-gated, so the public
+ * verifier stays read-only. Repeating it is harmless: confirmed_at keeps the
+ * first time it was recorded.
+ */
+app.post("/api/attestations/:id/confirm", requireAuthenticated, async (req, res) => {
+  const found = await pool.query("SELECT * FROM attestations WHERE id=$1", [String(req.params.id)]);
+  if (found.rowCount !== 1) {
+    res.status(404).json({ error: "attestation_not_found" });
+    return;
+  }
+  if (!(await ensureWorldWriteAccess(req as AuthenticatedRequest, res, found.rows[0].world_id))) return;
+  const row = found.rows[0] as StoredAttestation & { status: string };
+  if (!row.transaction_signature) {
+    res.status(409).json({ error: "attestation_not_submitted" });
+    return;
+  }
+  if (!allowVerifyOverall("all")) {
+    res.set("Retry-After", "60");
+    res.status(429).json({ error: "rate_limited" });
+    return;
+  }
+  let chain: ChainLookup;
+  try {
+    chain = await lookupDevnetTransaction(row.transaction_signature);
+  } catch {
+    res.status(502).json({ error: "rpc_unavailable" });
+    return;
+  }
+  const { result, record } = confirmationFor(row, chain);
+  if (!record) {
+    res.json({ ...result, recorded: false, status: row.status });
+    return;
+  }
+  const updated = await pool.query(
+    `UPDATE attestations SET status='verified', confirmed_at=COALESCE(confirmed_at, now())
+     WHERE id=$1 AND transaction_signature=$2 RETURNING status, confirmed_at`,
+    [row.id, row.transaction_signature]
+  );
+  if (updated.rowCount !== 1) {
+    res.status(409).json({ error: "attestation_changed" });
+    return;
+  }
+  res.json({ ...result, recorded: true, status: updated.rows[0].status, confirmedAt: updated.rows[0].confirmed_at });
 });
 async function loadRoomDoc(worldId: string): Promise<Y.Doc> {
   const cached = rooms.get(worldId);
