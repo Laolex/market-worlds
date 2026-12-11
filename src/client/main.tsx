@@ -19,13 +19,6 @@ import { UsersThreeIcon as UsersThree } from "@phosphor-icons/react/dist/csr/Use
 import { WarningCircleIcon as WarningCircle } from "@phosphor-icons/react/dist/csr/WarningCircle";
 import * as Y from "yjs";
 import {
-  Connection,
-  PublicKey,
-  Transaction,
-  clusterApiUrl
-} from "@solana/web3.js";
-import { createMemoInstruction } from "@solana/spl-memo";
-import {
   OIDC_KEYS,
   claimCallback,
   clearLoginAttempt,
@@ -1051,38 +1044,16 @@ function App() {
     if (!activeInvestigation || !activeAttestation || !activeAttestationIsCurrent) return;
     const attestation = activeAttestation;
     await withResearchAction("signing", async () => {
-      const wallet = (window as unknown as {
-        solana?: {
-          isPhantom?: boolean;
-          publicKey?: PublicKey;
-          connect?: () => Promise<{ publicKey: PublicKey }>;
-          signAndSendTransaction?: (transaction: Transaction) => Promise<{ signature: string }>;
-        };
-      }).solana;
-      if (!wallet?.isPhantom) {
-        throw new Error("A Phantom wallet is required for the Devnet Memo.");
-      }
-      const connected = await wallet.connect?.();
-      const publicKey = connected?.publicKey ?? wallet.publicKey;
-      if (!publicKey) throw new Error("The wallet did not provide a public key.");
-      const connection = new Connection(clusterApiUrl("devnet"), "confirmed");
-      const transaction = new Transaction();
-      transaction.feePayer = publicKey;
-      transaction.recentBlockhash = (
-        await connection.getLatestBlockhash("confirmed")
-      ).blockhash;
-      transaction.add(createMemoInstruction(attestation.memo, [publicKey]));
-      const submitted = await wallet.signAndSendTransaction?.(transaction);
-      if (!submitted?.signature) {
-        throw new Error("The wallet did not return a transaction signature.");
-      }
+      // Loaded on demand: the Solana libraries are not part of the initial bundle.
+      const { signDevnetMemo } = await import("./devnet-memo.ts");
+      const submitted = await signDevnetMemo(attestation.memo);
       await requestJson<{ attestation: Record<string, unknown> }>(
         `/api/attestations/${attestation.id}/register`,
         {
           method: "POST",
           headers: authHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify({
-            signer: publicKey.toBase58(),
+            signer: submitted.signer,
             signature: submitted.signature
           })
         },
