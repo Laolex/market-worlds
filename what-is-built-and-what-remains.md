@@ -179,7 +179,9 @@ With the real account and a disposable database: create an investigation, captur
 
 ### 8. Finish product and release checks
 
-- Test authenticated and viewer experiences at desktop and mobile widths (1180, 950, 760, 450 px), including keyboard navigation and reduced motion.
+- Done (automated, signed-in owner view with a populated investigation, run history and prepared package): `npm run audit:a11y -- <app url> [report.json]` checks overflow at 1440/1180/950/760/450/360 px, accessible names, WCAG AA text contrast, keyboard focus order and visible focus, reduced motion, headings, landmarks and target size. It found a search field with no focus indicator, a "/" shortcut shown but not implemented, and buttons 11–13 px tall; all fixed, and the audit now reports 0 failures and 0 warnings (`docs/evidence/a11y-2026-12-11.json`). A page with planted defects was used to confirm the audit detects each kind of problem.
+- Open: much text is 8–10 px (38 runs of 8 px on phones, including market values and token addresses). That is not a WCAG failure, but it works against "readable data"; it is a design decision.
+- Not covered by automation: screen-reader wording and reading order, meaning carried by colour alone, the viewer's view, and the public verifier with a real "verified" result. These need a person.
 - Provider failures: a CoinGecko request that timed out threw instead of returning `provider_error`. Handle provider network errors explicitly on every provider route.
 - Done: the experiment panel shows the pool's run history (`GET /api/worlds/:worldId/runs?poolAddress=`, read access) compared with the newest run. Differences in snapshot, reserve, 24h volume, haircut and model version are highlighted and spelled out; missing values stay "missing". Verified through the API with two synthetic snapshots; the table itself has not been checked in a browser with live provider data.
 - Decide whether to remove the unused chart-draw keyframe or apply a restrained chart entrance that honors reduced motion.
