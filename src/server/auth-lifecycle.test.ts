@@ -172,7 +172,9 @@ test("forged tokens with unknown key ids cannot make the server hammer the issue
 });
 
 test("key rotation: a token signed with a newly published key is accepted once the cooldown has passed", async () => {
-  resetJwksCacheForTests({ cooldownDuration: 150, cacheMaxAge: 60_000 });
+  // The step "inside the cooldown" must land within this window even on a loaded machine,
+  // so the window is generous (it was 150 ms and failed under CPU load).
+  resetJwksCacheForTests({ cooldownDuration: 2_000, cacheMaxAge: 60_000 });
   const oldKey = await newKey("old");
   const newer = await newKey("new");
   const issuer = await startIssuer([oldKey.jwk]);
@@ -183,7 +185,7 @@ test("key rotation: a token signed with a newly published key is accepted once t
     // Inside the cooldown the unknown kid is refused and does not trigger a refetch.
     await assert.rejects(() => verifyAccessToken(fresh, issuer.issuer, CLIENT_ID));
     assert.equal(issuer.jwksRequests(), 1);
-    await sleep(250);
+    await sleep(2_300);
     const principal = await verifyAccessToken(fresh, issuer.issuer, CLIENT_ID);
     assert.equal(principal.subject, "user-1");
     assert.equal(issuer.jwksRequests(), 2);
