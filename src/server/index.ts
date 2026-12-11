@@ -559,6 +559,32 @@ app.get("/api/branches/:branchId/compare", requireAuthenticated, async (req, res
   res.json({ data: result.rows });
 });
 
+/**
+ * Recent experiment runs for one pool across all of its branches, newest first,
+ * so runs taken at different times can be compared. Read-only; viewers may use it.
+ */
+app.get("/api/worlds/:worldId/runs", requireAuthenticated, async (req, res) => {
+  const worldId = String(req.params.worldId);
+  if (!(await ensureWorldReadAccess(req as AuthenticatedRequest, res, worldId))) return;
+  const poolAddress = String(req.query.poolAddress ?? "");
+  if (!poolAddressValid(poolAddress)) {
+    res.status(400).json({ error: "invalid_pool_address" });
+    return;
+  }
+  const result = await pool.query(
+    `SELECT er.id, er.model_version AS "modelVersion", er.input_hash AS "inputsHash",
+            er.inputs, er.outputs, er.status, er.created_at AS "createdAt",
+            b.id AS "branchId", b.name AS "branchName", b.assumptions
+     FROM experiment_runs er
+     JOIN branches b ON b.id = er.branch_id
+     JOIN snapshots s ON s.id = b.snapshot_id
+     WHERE b.world_id = $1 AND s.canonical_manifest->>'poolAddress' = $2
+     ORDER BY er.created_at DESC
+     LIMIT 20`,
+    [worldId, poolAddress]
+  );
+  res.json({ data: result.rows });
+});
 app.post("/api/worlds/:worldId/investigations", requireAuthenticated, async (req, res) => {
   const worldId = String(req.params.worldId);
   if (!(await ensureWorldWriteAccess(req as AuthenticatedRequest, res, worldId))) return;

@@ -32,6 +32,7 @@ import {
   clearEverything,
   clearSession,
   createLoginRequest,
+  displayNameFromIdToken,
   idTokenNonceMatches,
   logoutUrl,
   sessionStatus,
@@ -39,6 +40,7 @@ import {
   type OidcConfig
 } from "./oidc.ts";
 import { VerificationPanel, VerifierPage } from "./verifier.tsx";
+import { RunComparison } from "./run-comparison-view.tsx";
 import {
   confirmationAction,
   describeVerification,
@@ -419,6 +421,22 @@ function App() {
   const [researchAction, setResearchAction] = useState<ResearchAction | null>(null);
   const [researchError, setResearchError] = useState("");
   const [confirmation, setConfirmation] = useState<{ attestationId: string; view: VerificationView } | null>(null);
+  const [runsByPool, setRunsByPool] = useState<Record<string, unknown[]>>({});
+  const [runsError, setRunsError] = useState("");
+  const loadRuns = useCallback(async (poolAddress: string) => {
+    try {
+      const response = await fetch(
+        `/api/worlds/solana-main/runs?poolAddress=${encodeURIComponent(poolAddress)}`,
+        { headers: authHeaders() }
+      );
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const payload = await response.json() as { data?: unknown[] };
+      setRunsByPool((current) => ({ ...current, [poolAddress]: Array.isArray(payload.data) ? payload.data : [] }));
+      setRunsError("");
+    } catch {
+      setRunsError("Run history could not be loaded.");
+    }
+  }, []);
   const [investigationsLoading, setInvestigationsLoading] = useState(false);
 
   const refreshInvestigations = useCallback(async () => {
@@ -569,7 +587,9 @@ function App() {
         const session = await sessionResponse.json() as {
           principal?: { displayName?: string };
         };
-        setPrincipalName(session.principal?.displayName ?? "Authenticated user");
+        // Prefer the email from the ID token for display; the API's subject stays the identity.
+        setPrincipalName(displayNameFromIdToken(sessionStorage.getItem(OIDC_KEYS.idToken))
+          ?? session.principal?.displayName ?? "Authenticated user");
         setAuthenticated(true);
       } catch (e) {
         setAuthenticated(false);
@@ -901,6 +921,7 @@ function App() {
         "Running the reserve stress test"
       );
       const experiment = { branchId: branchPayload.branch.id, snapshot, result };
+      void loadRuns(pool.attributes.address);
       setExperimentsByPool((current) => ({
         ...current,
         [pool.attributes.address]: experiment
@@ -1071,6 +1092,10 @@ function App() {
     });
   }
 
+  useEffect(() => {
+    if (!authReady || !authenticated || !selected) return;
+    void loadRuns(selected.attributes.address);
+  }, [authReady, authenticated, selected, loadRuns]);
   async function checkConfirmation() {
     if (!activeAttestation?.transactionSignature) return;
     const attestation = activeAttestation;
@@ -1761,6 +1786,10 @@ function App() {
                   {" · "}input SHA-256 {activeExperimentResult.inputsHash.slice(0, 12)}…
                 </small>
               )}
+              {authenticated && selected && (runsByPool[selected.attributes.address]?.length ?? 0) > 0 && (
+                <RunComparison rows={runsByPool[selected.attributes.address] ?? []} />
+              )}
+              {authenticated && runsError && <small className="action-hint" role="alert">{runsError}</small>}
               <div className="result-actions">
                 <button
                   onClick={() => authenticated ? void runExperiment() : void signIn()}

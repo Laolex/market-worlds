@@ -6,7 +6,7 @@
 
 ## Status summary
 
-Market Worlds has a working data-driven dashboard and a substantial research workflow implemented. The build passes and the test suite has 140 passing tests. This is a development milestone, not a production-readiness sign-off.
+Market Worlds has a working data-driven dashboard and a substantial research workflow implemented. The build passes and the test suite has 146 passing tests. This is a development milestone, not a production-readiness sign-off.
 
 Since the previous update (2026-12-07): viewer read access is fixed, unauthenticated WebSocket use is capped and burst-tested, the attestation verifier was corrected and checked against a finalized Devnet transaction, and the Cognito browser sign-in was hardened and exercised end to end with a real account. The baseline commit exists (`32edb58`).
 
@@ -77,7 +77,7 @@ Still open before V1: the browser pass of the workflow with a real account, the 
 Command results as of 2026-12-10:
 
 - `npm run build`: passes (Vite still warns that the main chunk is about 894 kB).
-- `npm test`: 140/140 pass. New since the last update: verifier presentation, provider failure handling, branch assumptions and run inputs, attestation confirmation, startup guards (instance lock, bootstrap owner), route access matrix and route audit, connection limits and ticket sweep, attestation and memo parsing, the server token lifecycle (rejections, JWKS caching, rotation, issuer outage), and the client OIDC module (including the RFC 7636 PKCE vector).
+- `npm test`: 146/146 pass. New since the last update: run comparison, display name, verifier presentation, provider failure handling, branch assumptions and run inputs, attestation confirmation, startup guards (instance lock, bootstrap owner), route access matrix and route audit, connection limits and ticket sweep, attestation and memo parsing, the server token lifecycle (rejections, JWKS caching, rotation, issuer outage), and the client OIDC module (including the RFC 7636 PKCE vector).
 - Mutation checks: each security fix was reverted in turn and the relevant tests failed, then the file was restored.
 
 Live checks (disposable PostgreSQL containers only; the shared database was not used):
@@ -134,7 +134,7 @@ Before extending motion, confirm it communicates hierarchy, a state change, a re
 3. Keep the product permission matrix, honest-data rules, snapshot provenance, and explicit attestation limitations intact.
 4. Do not use the current shared database for unapproved writes or destructive cleanup. Use a disposable database for workflow and security tests.
 5. Review new files before staging; the baseline commit exists.
-6. Run `npm run build` and `npm test` for code changes. Current baseline: build passes, 140 tests pass, and the main client bundle emits a size warning.
+6. Run `npm run build` and `npm test` for code changes. Current baseline: build passes, 146 tests pass, and the main client bundle emits a size warning.
 
 ## Remaining before calling V1 complete
 
@@ -142,7 +142,7 @@ Before extending motion, confirm it communicates hierarchy, a state change, a re
 
 - Observe one automatic refresh with the real pool (keep a signed-in tab open past 60 minutes).
 - A real JWKS rotation cannot be triggered; record it when Cognito rotates.
-- The signed-in name shows the Cognito subject because access tokens carry no name; show the email from the ID token instead.
+- Done: the signed-in name shows the email from the ID token (display only; the API still identifies users by subject).
 
 ### 2. Check the viewer experience in the UI
 
@@ -182,7 +182,7 @@ With the real account and a disposable database: create an investigation, captur
 
 - Test authenticated and viewer experiences at desktop and mobile widths (1180, 950, 760, 450 px), including keyboard navigation and reduced motion.
 - Provider failures: a CoinGecko request that timed out threw instead of returning `provider_error`. Handle provider network errors explicitly on every provider route.
-- Complete and verify a run-comparison experience that makes differences in assumptions, inputs, and model versions explicit.
+- Done: the experiment panel shows the pool's run history (`GET /api/worlds/:worldId/runs?poolAddress=`, read access) compared with the newest run. Differences in snapshot, reserve, 24h volume, haircut and model version are highlighted and spelled out; missing values stay "missing". Verified through the API with two synthetic snapshots; the table itself has not been checked in a browser with live provider data.
 - Decide whether to remove the unused chart-draw keyframe or apply a restrained chart entrance that honors reduced motion.
 - Analyze the production bundle (about 894 kB minified).
 - Inspect provider freshness and failure states using real responses.

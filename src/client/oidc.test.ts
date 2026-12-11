@@ -9,6 +9,7 @@ import {
   clearLoginAttempt,
   clearSession,
   createLoginRequest,
+  displayNameFromIdToken,
   idTokenNonceMatches,
   logoutUrl,
   readCallback,
@@ -321,4 +322,14 @@ test("claimCallback: a normal page load leaves the address bar alone", () => {
   const replaced: string[] = [];
   assert.deepEqual(claimCallback(memoryStore(), { search: "?pool=abc" }, (path) => { replaced.push(path); }), { kind: "none" });
   assert.deepEqual(replaced, []);
+});
+
+test("display name: email first, then name, then username; nothing usable gives null", () => {
+  assert.equal(displayNameFromIdToken(jwt({ email: "laolex55@gmail.com", name: "Lao" })), "laolex55@gmail.com");
+  assert.equal(displayNameFromIdToken(jwt({ name: "Zoë Ångström" })), "Zoë Ångström");
+  assert.equal(displayNameFromIdToken(jwt({ preferred_username: "lao" })), "lao");
+  assert.equal(displayNameFromIdToken(jwt({ email: "   ", name: "Lao" })), "Lao", "a blank email is skipped");
+  for (const bad of [null, undefined, "", "not-a-jwt", jwt({ sub: "only-a-subject" }), jwt({ email: 5 }), jwt({ email: "x".repeat(300) })]) {
+    assert.equal(displayNameFromIdToken(bad), null, String(bad).slice(0, 30));
+  }
 });

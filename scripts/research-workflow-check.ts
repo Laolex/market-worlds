@@ -116,6 +116,24 @@ async function main(): Promise<void> {
     check(Array.isArray(compare.data) && compare.data.length === 3, "the branch lists exactly its three runs, none at 50%");
     check(compare.data.every((r: Json) => r.inputs?.reserveHaircutPercent === 25), "every recorded run on the branch used the stated haircut");
 
+    // 6b. Run history across branches for the pool (what the comparison view reads).
+    const snapshot2 = await must("POST", "/api/worlds/solana-main/snapshots", { poolAddress });
+    const branch2 = await must("POST", `/api/snapshots/${snapshot2.id}/branches`,
+      { name: "second snapshot", assumptions: { reserveHaircutPercent: 25 } });
+    const run4 = await must("POST", `/api/branches/${branch2.branch.id}/runs`, {});
+    const history = await must("GET", `/api/worlds/solana-main/runs?poolAddress=${poolAddress}`);
+    check(Array.isArray(history.data) && history.data.length === 4, "the pool's run history lists all four runs across both branches");
+    check(history.data[0]?.id === run4.id, "the newest run is listed first");
+    check(new Set(history.data.map((r: Json) => r.branchId)).size === 2, "runs from both branches are included");
+    check(history.data[0]?.inputs?.snapshotHash === snapshot2.manifestHash &&
+      history.data[1]?.inputs?.snapshotHash === snapshot.manifestHash, "each run carries the snapshot it was frozen on");
+    const otherPool = await must("GET", "/api/worlds/solana-main/runs?poolAddress=So11111111111111111111111111111111111111112");
+    check(Array.isArray(otherPool.data) && otherPool.data.every((r: Json) => r.inputs?.market?.poolAddress !== poolAddress),
+      "another pool's history does not include these runs");
+    check((await call("GET", "/api/worlds/solana-main/runs?poolAddress=bad!")).status === 400, "an invalid pool address is refused");
+    check((await call("GET", `/api/worlds/solana-main/runs?poolAddress=${poolAddress}`, undefined, "not-a-member")).status === 403,
+      "a non-member cannot read run history");
+
     // 7. Evidence and hypothesis, as the client attaches them.
     await must("POST", `/api/investigations/${investigationId}/evidence`, {
       kind: "market_snapshot", source: "CoinGecko Onchain API", observationRefs: manifest.observationIds,
@@ -147,6 +165,8 @@ async function main(): Promise<void> {
     await db.query(`INSERT INTO users (id, subject, display_name) VALUES ('wf-viewer','wf-viewer','SYNTHETIC viewer') ON CONFLICT DO NOTHING`);
     await db.query(`INSERT INTO world_members (world_id, user_id, role) VALUES ('solana-main','wf-viewer','viewer') ON CONFLICT DO NOTHING`);
     check((await call("GET", "/api/worlds/solana-main/investigations", undefined, "wf-viewer")).status === 200, "a viewer can read the investigations");
+    check((await call("GET", `/api/worlds/solana-main/runs?poolAddress=${poolAddress}`, undefined, "wf-viewer")).status === 200,
+      "a viewer can read run history");
     check((await call("POST", `/api/investigations/${investigationId}/hypotheses`,
       { statement: "viewer write", confidenceBasis: "should be refused" }, "wf-viewer")).status === 403, "a viewer cannot add a hypothesis");
 

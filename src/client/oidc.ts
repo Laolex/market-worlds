@@ -120,6 +120,22 @@ function decodeJwtPayload(token: string): Record<string, unknown> | null {
 }
 
 /**
+ * A name to show for the signed-in user: email, then name, then username from
+ * the ID token. Display only; the API identifies users by the access token's
+ * subject, and this value is never sent to it or used for any decision.
+ */
+export function displayNameFromIdToken(idToken: unknown): string | null {
+  if (typeof idToken !== "string") return null;
+  const payload = decodeJwtPayload(idToken);
+  if (!payload) return null;
+  for (const claim of ["email", "name", "preferred_username"]) {
+    const value = payload[claim];
+    if (typeof value === "string" && value.trim() !== "" && value.length <= 254) return value.trim();
+  }
+  return null;
+}
+
+/**
  * The ID token must be present and carry the nonce this browser session sent.
  * (The token arrives straight from the token endpoint over TLS, so its
  * signature is not re-checked here; the API validates the access token.)
