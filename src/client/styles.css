@@ -241,6 +241,8 @@ button:disabled { opacity: .48; cursor: not-allowed !important; }
   font-size: 10px;
 }
 .search-box input::placeholder { color: #8095a1; opacity: 1; }
+/* The input itself has no outline; the whole search box shows focus instead (WCAG 2.4.7). */
+.search-box:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
 .search-box kbd {
   min-width: 17px;
   padding: 2px 4px;
@@ -755,6 +757,7 @@ button:disabled { opacity: .48; cursor: not-allowed !important; }
 .question-field textarea::placeholder { color: #8399a4; opacity: 1; }
 .question-field textarea:disabled { opacity: .55; }
 .research-result > button, .text-action {
+  min-height: 24px; /* WCAG 2.5.8 minimum target size */
   margin-top: 12px;
   padding: 0;
   border: 0;

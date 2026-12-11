@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { ActivityIcon as Activity } from "@phosphor-icons/react/dist/csr/Pulse";
 import { ArrowUpRightIcon as ArrowUpRight } from "@phosphor-icons/react/dist/csr/ArrowUpRight";
@@ -414,6 +414,19 @@ function App() {
   const [researchAction, setResearchAction] = useState<ResearchAction | null>(null);
   const [researchError, setResearchError] = useState("");
   const [confirmation, setConfirmation] = useState<{ attestationId: string; view: VerificationView } | null>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
+  // "/" focuses pool search, as the hint in the search box says. Ignored while typing elsewhere.
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "/" || event.ctrlKey || event.metaKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      if (target && (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName))) return;
+      event.preventDefault();
+      searchInput.current?.focus();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, []);
   const [runsByPool, setRunsByPool] = useState<Record<string, unknown[]>>({});
   const [runsError, setRunsError] = useState("");
   const loadRuns = useCallback(async (poolAddress: string) => {
@@ -1202,12 +1215,14 @@ function App() {
           <label className="search-box">
             <MagnifyingGlass size={15} weight="regular" aria-hidden="true" />
             <input
+              ref={searchInput}
               value={search}
               onChange={(event) => setSearch(event.target.value)}
               placeholder="Search pools or addresses"
               aria-label="Search pools or addresses"
+              aria-keyshortcuts="/"
             />
-            <kbd>/</kbd>
+            <kbd aria-hidden="true">/</kbd>
           </label>
           <div className="topbar-actions">
             <div className={`sync-status ${syncState === "synchronized" ? "online" : ""}`}>

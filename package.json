@@ -13,7 +13,8 @@
     "probe:devnet-attestation": "tsx scripts/devnet-attestation-check.ts",
     "probe:research-workflow": "tsx scripts/research-workflow-check.ts",
     "probe:verifier-browser": "tsx scripts/verifier-browser-check.ts",
-    "evidence:collaboration": "tsx scripts/collaboration-evidence.ts"
+    "evidence:collaboration": "tsx scripts/collaboration-evidence.ts",
+    "audit:a11y": "tsx scripts/a11y-audit.ts"
   },
   "dependencies": {
     "@solana/spl-memo": "^0.2.5",
