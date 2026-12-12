@@ -34,6 +34,7 @@ import {
 } from "./oidc.ts";
 import { VerificationPanel, VerifierPage } from "./verifier.tsx";
 import { RunComparison } from "./run-comparison-view.tsx";
+import { SECTION_IDS, clickStillHolds, isSectionId, sectionAtScroll, type SectionId } from "./section-nav.ts";
 import {
   confirmationAction,
   describeVerification,
@@ -415,6 +416,88 @@ function App() {
   const [researchError, setResearchError] = useState("");
   const [confirmation, setConfirmation] = useState<{ attestationId: string; view: VerificationView } | null>(null);
   const searchInput = useRef<HTMLInputElement>(null);
+  // Sidebar: mark the section in view, and give every click visible feedback.
+  const [activeSection, setActiveSection] = useState<SectionId>(() => {
+    const fromHash = location.hash.slice(1);
+    return isSectionId(fromHash) ? fromHash : "overview";
+  });
+  const clickedAt = useRef<number | null>(null);
+  // While a sidebar click's scroll is still moving, scrolling must not change the choice.
+  // The hold lasts until scrolling has been still for a moment (long scrolls take longer).
+  const scrollHold = useRef<{ settle: number; deadline: number } | null>(null);
+  const releaseHoldLater = useCallback((stillFor = 180) => {
+    const hold = scrollHold.current;
+    if (!hold) return;
+    window.clearTimeout(hold.settle);
+    const finish = () => { scrollHold.current = null; clickedAt.current = window.scrollY; };
+    if (performance.now() > hold.deadline) { finish(); return; }
+    hold.settle = window.setTimeout(finish, stillFor);
+  }, []);
+  useEffect(() => {
+    let frame = 0;
+    const update = () => {
+      frame = 0;
+      if (scrollHold.current) { releaseHoldLater(); return; }
+      if (clickStillHolds(clickedAt.current, window.scrollY)) return;
+      clickedAt.current = null;
+      const tops = SECTION_IDS.filter((id) => id !== "overview").flatMap((id) => {
+        const el = document.getElementById(id);
+        return el ? [{ id, top: el.getBoundingClientRect().top }] : [];
+      });
+      const atBottom = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 4;
+      setActiveSection(sectionAtScroll(tops, { atBottom, viewportHeight: window.innerHeight }));
+    };
+    const onScroll = () => { if (!frame) frame = requestAnimationFrame(update); };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("resize", onScroll);
+    return () => {
+      window.removeEventListener("scroll", onScroll);
+      window.removeEventListener("resize", onScroll);
+      if (frame) cancelAnimationFrame(frame);
+    };
+  }, [releaseHoldLater]);
+  // A link that names a section (/#experiments): the browser's own jump happens before the
+  // dashboard has rendered its data, so it lands nowhere. Scroll there once the layout is final.
+  const namedSectionHandled = useRef(false);
+  useEffect(() => {
+    if (namedSectionHandled.current || pools.length === 0) return;
+    namedSectionHandled.current = true;
+    const named = location.hash.slice(1);
+    if (!isSectionId(named) || named === "overview") return;
+    const frame = requestAnimationFrame(() => {
+      const target = document.getElementById(named);
+      if (!target) return;
+      scrollHold.current = { settle: 0, deadline: performance.now() + 4_000 };
+      setActiveSection(named);
+      target.scrollIntoView({ behavior: "auto", block: "start" });
+      releaseHoldLater(300);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [pools.length, releaseHoldLater]);
+  function goToSection(event: React.MouseEvent<HTMLAnchorElement>, id: SectionId) {
+    const target = document.getElementById(id);
+    if (!target) return;
+    event.preventDefault();
+    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    target.scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "start" });
+    history.replaceState(null, "", `#${id}`);
+    setActiveSection(id);
+    // Hold the choice until the user scrolls away; the smooth scroll itself must not undo it.
+    clickedAt.current = null;
+    if (scrollHold.current) window.clearTimeout(scrollHold.current.settle);
+    // Released once scrolling is still, never longer than 4 s. The first wait is longer:
+    // browsers can take a quarter of a second to start a smooth scroll after the click.
+    scrollHold.current = { settle: 0, deadline: performance.now() + 4_000 };
+    releaseHoldLater(500);
+    // Move focus to the section (keyboard and screen-reader users land there) and mark it
+    // briefly, so the click is visible even when the page cannot scroll any further.
+    if (!target.hasAttribute("tabindex")) target.setAttribute("tabindex", "-1");
+    target.focus({ preventScroll: true });
+    target.classList.remove("section-targeted");
+    void target.offsetWidth;
+    target.classList.add("section-targeted");
+    window.setTimeout(() => target.classList.remove("section-targeted"), 1600);
+  }
   // "/" focuses pool search, as the hint in the search box says. Ignored while typing elsewhere.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -1176,11 +1259,19 @@ function App() {
 
         <div className="nav-label">WORKSPACE</div>
         <nav className="primary-nav" aria-label="Workspace">
-          <a className="active" href="#overview"><GlobeHemisphereWest size={15} weight="regular" aria-hidden="true" /> Overview</a>
-          <a href="#market-canvas"><Network size={15} weight="regular" aria-hidden="true" /> Market canvas</a>
-          <a href="#research-notes"><UsersThree size={15} weight="regular" aria-hidden="true" /> Collaboration</a>
-          <a href="#experiments"><Flask size={15} weight="regular" aria-hidden="true" /> Experiments</a>
-          <a href="#attestations"><ShieldCheck size={15} weight="regular" aria-hidden="true" /> Trust &amp; evidence</a>
+          {([
+            ["overview", GlobeHemisphereWest, "Overview"],
+            ["market-canvas", Network, "Market canvas"],
+            ["research-notes", UsersThree, "Collaboration"],
+            ["experiments", Flask, "Experiments"],
+            ["attestations", ShieldCheck, "Trust & evidence"]
+          ] as const).map(([id, Icon, label]) => (
+            <a key={id} href={`#${id}`} className={activeSection === id ? "active" : undefined}
+              aria-current={activeSection === id ? "location" : undefined}
+              onClick={(event) => goToSection(event, id)}>
+              <Icon size={15} weight="regular" aria-hidden="true" /> {label}
+            </a>
+          ))}
         </nav>
 
         <div className="sidebar-pools">

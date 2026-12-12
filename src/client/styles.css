@@ -143,6 +143,9 @@ button:disabled { opacity: .48; cursor: not-allowed !important; }
   background: linear-gradient(90deg, rgba(47, 134, 124, .25), rgba(19, 53, 57, .33));
 }
 .primary-nav a.active svg { color: var(--accent); }
+/* Marks the section a sidebar link just moved to (static outline, no motion). */
+.section-targeted { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 12px; }
+[tabindex="-1"]:focus:not(.section-targeted) { outline: none; }
 
 .sidebar-pools { margin-top: 31px; min-height: 0; overflow: auto; }
 .sidebar-pool {
