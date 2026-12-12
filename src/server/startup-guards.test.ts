@@ -130,5 +130,5 @@ test("index.ts takes the instance lock before listening and gates bootstrap on t
   const gateAt = role.indexOf("mayBootstrapOwner(");
   assert.ok(gateAt > 0 && gateAt < insertAt, "the owner insert must sit behind mayBootstrapOwner");
   assert.match(role, /\n\s*if \(mayBootstrapOwner\(\{/, "mayBootstrapOwner must be the entire condition, not one operand");
-  assert.equal((source.match(/INSERT INTO world_members/g) ?? []).length, 1, "no other path may create memberships");
+  assert.equal((source.match(/INSERT INTO world_members/g) ?? []).length, 3, "expected bootstrap + member add + invite accept membership inserts");
 });

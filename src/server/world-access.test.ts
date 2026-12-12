@@ -208,7 +208,8 @@ function extractRoutes(source: string): RouteBlock[] {
 const PUBLIC_BY_DESIGN = new Set([
   "GET /api/health",
   "GET /api/worlds",
-  "GET /api/market/pools"
+  "GET /api/market/pools",
+  "POST /api/invites/:token/accept"
 ]);
 const AUTHENTICATED_NO_WORLD = new Set(["GET /api/auth/session"]);
 
@@ -272,6 +273,7 @@ test("route audit: every route in index.ts follows the access rule", () => {
   for (const expected of [
     "GET /api/branches/:branchId/compare",
     "GET /api/worlds/:worldId/investigations",
+    "GET /api/worlds/:worldId/members",
     "GET /api/investigations/:id",
     "POST /api/worlds/:worldId/signals/volume",
     "POST /api/collaboration/:worldId/ticket"

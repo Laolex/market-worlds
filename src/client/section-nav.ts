@@ -7,7 +7,7 @@
  * tell them apart; a section the user just chose from the sidebar stays
  * current until they scroll noticeably away from where that click left them.
  */
-export const SECTION_IDS = ["overview", "market-canvas", "research-notes", "experiments", "attestations"] as const;
+export const SECTION_IDS = ["overview", "market-canvas", "research-notes", "members", "experiments", "attestations"] as const;
 export type SectionId = (typeof SECTION_IDS)[number];
 
 /** Pixels below the viewport top used as the reading line (top bar plus a margin). */

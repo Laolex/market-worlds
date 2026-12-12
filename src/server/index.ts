@@ -645,6 +645,335 @@ app.get("/api/worlds/:worldId/investigations", requireAuthenticated, async (req,
   res.json({ data: result.rows });
 });
 
+/** List all members of a world. Read access. */
+app.get("/api/worlds/:worldId/members", requireAuthenticated, async (req, res) => {
+  const worldId = String(req.params.worldId);
+  if (!(await ensureWorldReadAccess(req as AuthenticatedRequest, res, worldId))) return;
+  const result = await pool.query(
+    `SELECT u.id AS "userId", u.subject, u.display_name AS "displayName",
+            wm.role, wm.created_at AS "createdAt"
+     FROM world_members wm
+     JOIN users u ON u.id = wm.user_id
+     WHERE wm.world_id = $1
+     ORDER BY wm.created_at ASC`,
+    [worldId]
+  );
+  res.json({ data: result.rows });
+});
+
+/** Add a member to a world. Write access (owner or editor). */
+app.post("/api/worlds/:worldId/members", requireAuthenticated, async (req, res) => {
+  const worldId = String(req.params.worldId);
+  if (!(await ensureWorldWriteAccess(req as AuthenticatedRequest, res, worldId))) return;
+  const actor = (req as AuthenticatedRequest).principal!;
+  const subject = typeof req.body.subject === "string" ? req.body.subject.trim() : "";
+  const role = String(req.body.role ?? "").trim();
+  if (!subject || !role) {
+    res.status(400).json({ error: "invalid_member" });
+    return;
+  }
+  const knownRoles: WorldRole[] = ["owner", "editor", "experimenter", "viewer", "agent"];
+  if (!knownRoles.includes(role as WorldRole)) {
+    res.status(400).json({ error: "invalid_member" });
+    return;
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    let user = await client.query("SELECT id FROM users WHERE subject = $1", [subject]);
+    let userId: string;
+    if (user.rowCount === 1) {
+      userId = user.rows[0].id;
+    } else {
+      const created = await client.query(
+        "INSERT INTO users (id, subject, display_name) VALUES ($1, $2, $3) RETURNING id",
+        [crypto.randomUUID(), subject, subject]
+      );
+      userId = created.rows[0].id;
+    }
+    const existing = await client.query(
+      "SELECT 1 FROM world_members WHERE world_id = $1 AND user_id = $2",
+      [worldId, userId]
+    );
+    if ((existing.rowCount ?? 0) > 0) {
+      await client.query("ROLLBACK");
+      res.status(409).json({ error: "already_a_member" });
+      return;
+    }
+    await client.query(
+      "INSERT INTO world_members (world_id, user_id, role) VALUES ($1, $2, $3)",
+      [worldId, userId, role]
+    );
+    await client.query(
+      `INSERT INTO world_events (world_id, sequence, type, actor_id, payload)
+       VALUES ($1, $2, 'MemberAdded', $3, $4::jsonb)`,
+      [worldId, 0, actor.subject, JSON.stringify({ userId, subject, role })]
+    );
+    await client.query("COMMIT");
+    res.status(201).json({ userId, subject, role });
+  } catch {
+    await client.query("ROLLBACK");
+    res.status(500).json({ error: "member_add_failed" });
+  } finally {
+    client.release();
+  }
+});
+
+/** Change a member's role. Write access (owner only). */
+app.patch("/api/worlds/:worldId/members/:userId", requireAuthenticated, async (req, res) => {
+  const worldId = String(req.params.worldId);
+  const targetUserId = String(req.params.userId);
+  const actor = (req as AuthenticatedRequest).principal!;
+  if (!(await ensureWorldWriteAccess(req as AuthenticatedRequest, res, worldId))) return;
+  const newRole = String(req.body.role ?? "").trim();
+  const knownRoles: WorldRole[] = ["owner", "editor", "experimenter", "viewer", "agent"];
+  if (!knownRoles.includes(newRole as WorldRole)) {
+    res.status(400).json({ error: "invalid_role" });
+    return;
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const target = await client.query(
+      "SELECT wm.role, u.subject AS target_subject FROM world_members wm JOIN users u ON u.id = wm.user_id WHERE wm.world_id = $1 AND wm.user_id = $2",
+      [worldId, targetUserId]
+    );
+    if (target.rowCount !== 1) {
+      await client.query("ROLLBACK");
+      res.status(404).json({ error: "member_not_found" });
+      return;
+    }
+    const currentRole = target.rows[0].role as WorldRole;
+    if (currentRole === newRole) {
+      await client.query("ROLLBACK");
+      res.status(400).json({ error: "role_unchanged" });
+      return;
+    }
+    if (actor.subject === target.rows[0].target_subject) {
+      await client.query("ROLLBACK");
+      res.status(403).json({ error: "cannot_change_own_role" });
+      return;
+    }
+    if (currentRole === "owner" && newRole !== "owner") {
+      const ownerCount = await client.query(
+        "SELECT count(*) AS n FROM world_members WHERE world_id = $1 AND role = 'owner'",
+        [worldId]
+      );
+      if (Number(ownerCount.rows[0].n) <= 1) {
+        await client.query("ROLLBACK");
+        res.status(403).json({ error: "cannot_demote_last_owner" });
+        return;
+      }
+    }
+    await client.query(
+      "UPDATE world_members SET role = $1 WHERE world_id = $2 AND user_id = $3",
+      [newRole, worldId, targetUserId]
+    );
+    await client.query(
+      `INSERT INTO world_events (world_id, sequence, type, actor_id, payload)
+       VALUES ($1, $2, 'RoleChanged', $3, $4::jsonb)`,
+      [worldId, 0, actor.subject, JSON.stringify({ userId: targetUserId, from: currentRole, to: newRole })]
+    );
+    await client.query("COMMIT");
+    res.json({ userId: targetUserId, role: newRole });
+  } catch {
+    await client.query("ROLLBACK");
+    res.status(500).json({ error: "role_change_failed" });
+  } finally {
+    client.release();
+  }
+});
+
+/** Remove a member from a world. Write access (owner only). */
+app.delete("/api/worlds/:worldId/members/:userId", requireAuthenticated, async (req, res) => {
+  const worldId = String(req.params.worldId);
+  const targetUserId = String(req.params.userId);
+  const actor = (req as AuthenticatedRequest).principal!;
+  if (!(await ensureWorldWriteAccess(req as AuthenticatedRequest, res, worldId))) return;
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const target = await client.query(
+      "SELECT u.subject AS target_subject FROM world_members wm JOIN users u ON u.id = wm.user_id WHERE wm.world_id = $1 AND wm.user_id = $2",
+      [worldId, targetUserId]
+    );
+    if (target.rowCount !== 1) {
+      await client.query("ROLLBACK");
+      res.status(404).json({ error: "member_not_found" });
+      return;
+    }
+    if (actor.subject === target.rows[0].target_subject) {
+      await client.query("ROLLBACK");
+      res.status(403).json({ error: "cannot_remove_own_membership" });
+      return;
+    }
+    const targetRole = await client.query(
+      "SELECT role FROM world_members WHERE world_id = $1 AND user_id = $2",
+      [worldId, targetUserId]
+    );
+    if (targetRole.rows[0]?.role === "owner") {
+      const ownerCount = await client.query(
+        "SELECT count(*) AS n FROM world_members WHERE world_id = $1 AND role = 'owner'",
+        [worldId]
+      );
+      if (Number(ownerCount.rows[0].n) <= 1) {
+        await client.query("ROLLBACK");
+        res.status(403).json({ error: "cannot_remove_last_owner" });
+        return;
+      }
+    }
+    await client.query(
+      "DELETE FROM world_members WHERE world_id = $1 AND user_id = $2",
+      [worldId, targetUserId]
+    );
+    await client.query(
+      `INSERT INTO world_events (world_id, sequence, type, actor_id, payload)
+       VALUES ($1, $2, 'MemberRemoved', $3, $4::jsonb)`,
+      [worldId, 0, actor.subject, JSON.stringify({ userId: targetUserId, subject: target.rows[0].target_subject })]
+    );
+    await client.query("COMMIT");
+    res.json({ userId: targetUserId, removed: true });
+  } catch {
+    await client.query("ROLLBACK");
+    res.status(500).json({ error: "member_remove_failed" });
+  } finally {
+    client.release();
+  }
+});
+
+/** Create a single-use invite token for a world. Write access (owner or editor). */
+app.post("/api/worlds/:worldId/invites", requireAuthenticated, async (req, res) => {
+  const worldId = String(req.params.worldId);
+  if (!(await ensureWorldWriteAccess(req as AuthenticatedRequest, res, worldId))) return;
+  const actor = (req as AuthenticatedRequest).principal!;
+  const role = String(req.body.role ?? "").trim();
+  const expiresInMs = Number(req.body.expiresInMs ?? 7 * 24 * 60 * 60 * 1000);
+  const knownRoles: WorldRole[] = ["owner", "editor", "experimenter", "viewer", "agent"];
+  if (!knownRoles.includes(role as WorldRole)) {
+    res.status(400).json({ error: "invalid_role" });
+    return;
+  }
+  if (!Number.isFinite(expiresInMs) || expiresInMs <= 0) {
+    res.status(400).json({ error: "invalid_invite_ttl" });
+    return;
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    let inviter = await client.query("SELECT id FROM users WHERE subject = $1", [actor.subject]);
+    let inviterId: string;
+    if (inviter.rowCount === 1) {
+      inviterId = inviter.rows[0].id;
+    } else {
+      await client.query("ROLLBACK");
+      res.status(403).json({ error: "inviter_not_a_member" });
+      return;
+    }
+    const token = crypto.randomBytes(24).toString("base64url");
+    const expiresAt = new Date(Date.now() + expiresInMs).toISOString();
+    const inviteId = crypto.randomUUID();
+    await client.query(
+      `INSERT INTO membership_invites (id, world_id, role, invited_by, token, expires_at)
+       VALUES ($1, $2, $3, $4, $5, $6)`,
+      [inviteId, worldId, role, inviterId, token, expiresAt]
+    );
+    await client.query(
+      `INSERT INTO world_events (world_id, sequence, type, actor_id, payload)
+       VALUES ($1, $2, 'InviteCreated', $3, $4::jsonb)`,
+      [worldId, 0, actor.subject, JSON.stringify({ inviteId, role, expiresAt })]
+    );
+    await client.query("COMMIT");
+    res.status(201).json({ token, expiresAt, role });
+  } catch {
+    await client.query("ROLLBACK");
+    res.status(500).json({ error: "invite_create_failed" });
+  } finally {
+    client.release();
+  }
+});
+
+/** Accept an invite and join a world. Public — no authentication required. */
+app.post("/api/invites/:token/accept", async (req, res) => {
+  const token = String(req.params.token);
+  const subject = typeof req.body.subject === "string" ? req.body.subject.trim() : "";
+  const displayName = typeof req.body.displayName === "string" ? req.body.displayName.trim() : subject;
+  if (!token || !subject) {
+    res.status(400).json({ error: "invalid_accept" });
+    return;
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const invite = await client.query(
+      "SELECT * FROM membership_invites WHERE token = $1 AND accepted_at IS NULL",
+      [token]
+    );
+    if (invite.rowCount !== 1) {
+      await client.query("ROLLBACK");
+      res.status(404).json({ error: "invite_not_found" });
+      return;
+    }
+    const row = invite.rows[0];
+    if (new Date(row.expires_at) < new Date()) {
+      await client.query("ROLLBACK");
+      res.status(410).json({ error: "invite_expired" });
+      return;
+    }
+    const worldId = row.world_id;
+    const role = row.role as WorldRole;
+
+    let user = await client.query("SELECT id FROM users WHERE subject = $1", [subject]);
+    let userId: string;
+    if (user.rowCount === 1) {
+      userId = user.rows[0].id;
+      await client.query(
+        "UPDATE users SET display_name = $1 WHERE id = $2",
+        [displayName, userId]
+      );
+    } else {
+      const created = await client.query(
+        "INSERT INTO users (id, subject, display_name) VALUES ($1, $2, $3) RETURNING id",
+        [crypto.randomUUID(), subject, displayName]
+      );
+      userId = created.rows[0].id;
+    }
+    const existing = await client.query(
+      "SELECT 1 FROM world_members WHERE world_id = $1 AND user_id = $2",
+      [worldId, userId]
+    );
+    if ((existing.rowCount ?? 0) > 0) {
+      await client.query("ROLLBACK");
+      res.status(409).json({ error: "already_a_member" });
+      return;
+    }
+    await client.query(
+      "INSERT INTO world_members (world_id, user_id, role) VALUES ($1, $2, $3)",
+      [worldId, userId, role]
+    );
+    await client.query(
+      "UPDATE membership_invites SET accepted_at = now() WHERE id = $1",
+      [row.id]
+    );
+    await client.query(
+      `INSERT INTO world_events (world_id, sequence, type, actor_id, payload)
+       VALUES ($1, $2, 'InviteAccepted', $3, $4::jsonb)`,
+      [worldId, 0, subject, JSON.stringify({ userId, subject, role })]
+    );
+    await client.query("COMMIT");
+    res.json({ worldId, userId, subject, displayName, role });
+  } catch {
+    await client.query("ROLLBACK");
+    res.status(500).json({ error: "invite_accept_failed" });
+  } finally {
+    client.release();
+  }
+});
+
 app.post("/api/investigations/:id/hypotheses", requireAuthenticated, async (req, res) => {
   const investigation = await pool.query(
     "SELECT world_id FROM investigations WHERE id=$1",

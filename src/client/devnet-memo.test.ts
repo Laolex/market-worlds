@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { Keypair, Transaction } from "@solana/web3.js";
 import { MEMO_PROGRAM_ID } from "@solana/spl-memo";
-import { signDevnetMemo } from "./devnet-memo.ts";
+import { signDevnetMemo, isPhantomAvailable } from "./devnet-memo.ts";
 
 // No network: the blockhash request is answered locally, and the "wallet" records
 // the transaction instead of sending it. Nothing is published.
@@ -50,4 +50,23 @@ test("main.tsx loads the Solana code only on demand", () => {
   const source = fs.readFileSync(new URL("./main.tsx", import.meta.url), "utf8");
   assert.doesNotMatch(source, /from "@solana\//, "no static Solana import may remain in main.tsx");
   assert.match(source, /await import\("\.\/devnet-memo\.ts"\)/);
+});
+
+test("isPhantomAvailable reports whether window.solana is Phantom", () => {
+  const g = globalThis as Record<string, unknown>;
+  const previousWindow = g.window;
+
+  g.window = { solana: { isPhantom: true } };
+  assert.equal(isPhantomAvailable(), true, "Phantom present");
+
+  g.window = { solana: { isPhantom: false } };
+  assert.equal(isPhantomAvailable(), false, "non-Phantom provider");
+
+  g.window = {};
+  assert.equal(isPhantomAvailable(), false, "no solana provider");
+
+  g.window = undefined as unknown as Window;
+  assert.equal(isPhantomAvailable(), false, "no window.solana at all");
+
+  g.window = previousWindow;
 });

@@ -980,3 +980,199 @@ button:disabled { opacity: .48; cursor: not-allowed !important; }
   from { stroke-dashoffset: 1; }
   to { stroke-dashoffset: 0; }
 }
+
+/* ========================================================================
+   Onboarding: welcome screen (non-members) and membership panel
+   ======================================================================== */
+
+.welcome-screen {
+  padding: 32px 24px;
+  max-width: 560px;
+}
+
+.welcome-card {
+  margin-top: 20px;
+  padding: 24px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.welcome-card h2 {
+  margin: 0 0 10px;
+  font-size: 1.1rem;
+  color: var(--text);
+}
+
+.welcome-card p {
+  margin: 0 0 16px;
+  font-size: 0.92rem;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.welcome-card label {
+  display: block;
+  font-size: 0.82rem;
+  color: var(--soft);
+  margin-bottom: 6px;
+}
+
+.welcome-card input {
+  width: 100%;
+  padding: 10px 12px;
+  margin-bottom: 14px;
+  background: #07131d;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--text);
+  font-size: 0.92rem;
+}
+
+.welcome-card input:focus {
+  border-color: var(--accent);
+}
+
+.welcome-card button.primary-action {
+  width: 100%;
+  padding: 11px;
+  font-size: 0.95rem;
+}
+
+/* Members panel */
+
+.members-panel .panel-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.member-count {
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+
+.members-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.member-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  background: var(--surface-deep);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.member-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+}
+
+.member-subject {
+  font-size: 0.85rem;
+  color: var(--text);
+  word-break: break-all;
+}
+
+.member-name {
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+
+.member-role {
+  font-size: 0.8rem;
+  padding: 2px 8px;
+  background: var(--accent-dim);
+  color: var(--accent);
+  border-radius: 10px;
+  white-space: nowrap;
+}
+
+.member-actions {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.member-actions .text-action {
+  font-size: 0.78rem;
+  padding: 5px 9px;
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  color: var(--soft);
+  cursor: pointer;
+}
+
+.member-actions .text-action:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.member-actions .text-action.danger {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.member-actions .text-action.danger:hover {
+  background: var(--danger);
+  color: #07131d;
+}
+
+.invite-form {
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.invite-form label {
+  font-size: 0.82rem;
+  color: var(--soft);
+}
+
+.invite-form input,
+.invite-form select {
+  padding: 9px 11px;
+  background: #07131d;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--text);
+  font-size: 0.9rem;
+}
+
+.invite-form button.primary-action {
+  width: auto;
+  padding: 9px 16px;
+  align-self: flex-start;
+}
+
+.success-banner {
+  margin-top: 10px;
+  padding: 8px 12px;
+  background: #0b2a24;
+  border: 1px solid var(--accent-dim);
+  border-radius: 6px;
+  color: var(--accent);
+  font-size: 0.88rem;
+}
+
+.error-banner {
+  margin-top: 10px;
+  padding: 8px 12px;
+  background: #2a1b1b;
+  border: 1px solid var(--danger);
+  border-radius: 6px;
+  color: var(--danger);
+  font-size: 0.88rem;
+}

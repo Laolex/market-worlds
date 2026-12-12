@@ -145,6 +145,17 @@ async function migrate() {
     created_at timestamptz NOT NULL DEFAULT now()
   );
 
+  CREATE TABLE IF NOT EXISTS membership_invites (
+    id text PRIMARY KEY,
+    world_id text NOT NULL REFERENCES worlds(id) ON DELETE CASCADE,
+    role text NOT NULL CHECK (role IN ('owner','editor','experimenter','viewer','agent')),
+    invited_by text NOT NULL REFERENCES users(id),
+    token text NOT NULL UNIQUE,
+    expires_at timestamptz NOT NULL,
+    accepted_at timestamptz,
+    created_at timestamptz NOT NULL DEFAULT now()
+  );
+
   CREATE TABLE IF NOT EXISTS attestations (
     id text PRIMARY KEY,
     world_id text NOT NULL REFERENCES worlds(id) ON DELETE CASCADE,

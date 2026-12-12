@@ -415,6 +415,18 @@ function App() {
   const [researchAction, setResearchAction] = useState<ResearchAction | null>(null);
   const [researchError, setResearchError] = useState("");
   const [confirmation, setConfirmation] = useState<{ attestationId: string; view: VerificationView } | null>(null);
+  // --- Onboarding state ---
+  const [membershipStatus, setMembershipStatus] = useState<"unknown" | "member" | "non-member" | "error">("unknown");
+  const [onboardingScreen, setOnboardingScreen] = useState<"welcome" | "members" | null>(null);
+  const [members, setMembers] = useState<Array<{ userId: string; subject: string; displayName: string; role: string; createdAt: string }>>([]);
+  const [membersLoading, setMembersLoading] = useState(false);
+  const [inviteTokenInput, setInviteTokenInput] = useState("");
+  const [inviteError, setInviteError] = useState("");
+  const [inviteSuccess, setInviteSuccess] = useState("");
+  const [inviteSubject, setInviteSubject] = useState("");
+  const [inviteRole, setInviteRole] = useState("viewer");
+  const [inviteDisplayName, setInviteDisplayName] = useState("");
+  const [acceptingInvite, setAcceptingInvite] = useState(false);
   const searchInput = useRef<HTMLInputElement>(null);
   // Sidebar: mark the section in view, and give every click visible feedback.
   const [activeSection, setActiveSection] = useState<SectionId>(() => {
@@ -705,6 +717,43 @@ function App() {
       });
     }, 60_000);
     return () => window.clearInterval(timer);
+  }, [authReady, authenticated]);
+
+  // Check whether the authenticated principal is a member of the world.
+  // Non-members see the welcome screen with an invite-token input instead of the dashboard.
+  useEffect(() => {
+    if (!authReady || !authenticated) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const response = await fetch("/api/worlds/solana-main/members", { headers: authHeaders() });
+        if (response.status === 403) {
+          setMembershipStatus("non-member");
+          return;
+        }
+        if (!response.ok) {
+          setMembershipStatus("error");
+          return;
+        }
+        const payload = await response.json() as { data?: unknown[] };
+        const rows = Array.isArray(payload.data) ? payload.data : [];
+        const memberList = rows.map((row) => {
+          const r = row as Record<string, unknown>;
+          return ({
+            userId: String(r.userId ?? ""),
+            subject: String(r.subject ?? ""),
+            displayName: String(r.displayName ?? ""),
+            role: String(r.role ?? ""),
+            createdAt: String(r.createdAt ?? ""),
+          });
+        });
+        setMembers(memberList);
+        setMembershipStatus("member");
+      } catch {
+        setMembershipStatus("error");
+      }
+    })();
+    return () => { cancelled = true; };
   }, [authReady, authenticated]);
 
   useEffect(() => {
@@ -1159,6 +1208,119 @@ function App() {
     });
   }
 
+  /* ========================================================================
+     Onboarding: membership and invite API calls
+     ======================================================================== */
+
+  async function loadMembers() {
+    setMembersLoading(true);
+    setInviteError("");
+    try {
+      const response = await fetch("/api/worlds/solana-main/members", { headers: authHeaders() });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const payload = await response.json() as { data?: unknown[] };
+      const rows = Array.isArray(payload.data) ? payload.data : [];
+      setMembers(rows.map((row) => {
+        const r = row as Record<string, unknown>;
+        return ({
+          userId: String(r.userId ?? ""),
+          subject: String(r.subject ?? ""),
+          displayName: String(r.displayName ?? ""),
+          role: String(r.role ?? ""),
+          createdAt: String(r.createdAt ?? ""),
+        });
+      }));
+    } catch {
+      setInviteError("Could not load members.");
+    } finally {
+      setMembersLoading(false);
+    }
+  }
+
+  async function addMember(subject: string, role: string) {
+    setInviteError("");
+    const created = await requestJson<{ userId: string; subject: string; role: string }>(
+      "/api/worlds/solana-main/members",
+      {
+        method: "POST",
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ subject, role })
+      },
+      "Adding the member"
+    );
+    await loadMembers();
+    setInviteSuccess(`Added ${created.subject} as ${created.role}.`);
+    return created;
+  }
+
+  async function changeMemberRole(userId: string, role: string) {
+    setInviteError("");
+    await requestJson<{ userId: string; role: string }>(
+      `/api/worlds/solana-main/members/${userId}`,
+      {
+        method: "PATCH",
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ role })
+      },
+      "Changing the member role"
+    );
+    await loadMembers();
+    setInviteSuccess("Role updated.");
+  }
+
+  async function removeMember(userId: string) {
+    setInviteError("");
+    await requestJson<{ userId: string; removed: boolean }>(
+      `/api/worlds/solana-main/members/${userId}`,
+      {
+        method: "DELETE",
+        headers: authHeaders()
+      },
+      "Removing the member"
+    );
+    await loadMembers();
+    setInviteSuccess("Member removed.");
+  }
+
+  async function createInvite(role: string) {
+    setInviteError("");
+    const created = await requestJson<{ token: string; expiresAt: string; role: string }>(
+      "/api/worlds/solana-main/invites",
+      {
+        method: "POST",
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ role })
+      },
+      "Creating the invite"
+    );
+    setInviteTokenInput(created.token);
+    setInviteSuccess(`Invite created for ${created.role}. Share the token: ${created.token}`);
+  }
+
+  async function acceptInvite(token: string, subject: string, displayName: string) {
+    setAcceptingInvite(true);
+    setInviteError("");
+    try {
+      const accepted = await requestJson<{ worldId: string; userId: string; subject: string; displayName: string; role: string }>(
+        `/api/invites/${encodeURIComponent(token)}/accept`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ subject, displayName })
+        },
+        "Accepting the invite"
+      );
+      setInviteSuccess(`Welcome, ${accepted.displayName}. You are now a ${accepted.role} of ${accepted.worldId}. Sign in to continue.`);
+      setInviteSubject("");
+      setInviteDisplayName("");
+    } catch {
+      // error already set by requestJson via withResearchAction? No—this is direct.
+      throw new Error("Invite acceptance failed.");
+    } finally {
+      setAcceptingInvite(false);
+    }
+  }
+
   useEffect(() => {
     if (!authReady || !authenticated || !selected) return;
     void loadRuns(selected.attributes.address);
@@ -1263,6 +1425,9 @@ function App() {
             ["overview", GlobeHemisphereWest, "Overview"],
             ["market-canvas", Network, "Market canvas"],
             ["research-notes", UsersThree, "Collaboration"],
+            ...(membershipStatus === "member"
+              ? [["members", UsersThree, "Members"] as const]
+              : []),
             ["experiments", Flask, "Experiments"],
             ["attestations", ShieldCheck, "Trust & evidence"]
           ] as const).map(([id, Icon, label]) => (
@@ -1328,7 +1493,57 @@ function App() {
         </header>
 
         <main className="dashboard" id="overview">
-          {authError && <div className="error-banner" role="alert" id="auth-error">{authError}</div>}
+          {membershipStatus === "non-member" && (
+            <section className="page-intro welcome-screen">
+              <div>
+                <div className="eyebrow">WELCOME TO MARKET WORLDS</div>
+                <h1>Join the Solana research world</h1>
+                <p>You are signed in but not yet a member of a world. To collaborate on research, accept an invite from an operator.</p>
+              </div>
+              <div className="welcome-card">
+                <h2>Accept an invite</h2>
+                <p>Enter the invite token you received from a world operator, along with your Cognito subject and display name.</p>
+                <label htmlFor="accept-invite-token">Invite token</label>
+                <input
+                  id="accept-invite-token"
+                  value={inviteTokenInput}
+                  onChange={(event) => setInviteTokenInput(event.target.value)}
+                  placeholder="Paste the invite token"
+                  disabled={acceptingInvite}
+                />
+                <label htmlFor="accept-invite-subject">Cognito subject (sub)</label>
+                <input
+                  id="accept-invite-subject"
+                  value={inviteSubject}
+                  onChange={(event) => setInviteSubject(event.target.value)}
+                  placeholder="Your Cognito subject ID"
+                  disabled={acceptingInvite}
+                />
+                <label htmlFor="accept-invite-display-name">Display name</label>
+                <input
+                  id="accept-invite-display-name"
+                  value={inviteDisplayName}
+                  onChange={(event) => setInviteDisplayName(event.target.value)}
+                  placeholder="How you will appear to other members"
+                  disabled={acceptingInvite}
+                />
+                <button
+                  className="primary-action"
+                  onClick={() => {
+                    if (!inviteTokenInput.trim() || !inviteSubject.trim()) return;
+                    void acceptInvite(inviteTokenInput, inviteSubject, inviteDisplayName);
+                  }}
+                  disabled={!inviteTokenInput.trim() || !inviteSubject.trim() || acceptingInvite}
+                >
+                  {acceptingInvite ? "Accepting…" : "Accept invite"}
+                </button>
+                {inviteError && <p className="error-banner" role="alert">{inviteError}</p>}
+                {inviteSuccess && <p className="success-banner">{inviteSuccess}</p>}
+              </div>
+            </section>
+          )}
+          {membershipStatus !== "non-member" && (
+            <>
           {error && <div className="error-banner" role="alert">{error}</div>}
 
           <section className="page-intro">
@@ -1660,6 +1875,94 @@ function App() {
                 )}
               </div>
             </article>
+
+            <article className="panel members-panel" id="members">
+              <div className="panel-heading compact-heading">
+                <div><span className="eyebrow">MEMBERSHIP</span><h2>World members</h2></div>
+                <span className="member-count">{members.length} member{members.length !== 1 ? "s" : ""}</span>
+              </div>
+              {membersLoading && <p className="empty-copy">Loading members…</p>}
+              {!membersLoading && members.length === 0 && (
+                <div className="notes-empty"><strong>No members yet</strong><p>This world has no members.</p></div>
+              )}
+              {!membersLoading && members.length > 0 && (
+                <div className="members-list">
+                  {members.map((member) => (
+                    <div className="member-row" key={member.userId}>
+                      <div className="member-info">
+                        <span className="member-subject">{member.subject}</span>
+                        <span className="member-name">{member.displayName}</span>
+                      </div>
+                      <span className="member-role">{member.role}</span>
+                      <div className="member-actions">
+                        {membershipStatus === "member" && (
+                          <>
+                            {member.role !== "owner" && (
+                              <button
+                                className="text-action"
+                                onClick={() => changeMemberRole(member.userId, "viewer")}
+                                disabled={researchAction !== null || investigationsLoading}
+                              >Make viewer</button>
+                            )}
+                            {member.role !== "editor" && member.role !== "owner" && (
+                              <button
+                                className="text-action"
+                                onClick={() => changeMemberRole(member.userId, "editor")}
+                                disabled={researchAction !== null || investigationsLoading}
+                              >Make editor</button>
+                            )}
+                            {member.role !== "experimenter" && member.role !== "owner" && (
+                              <button
+                                className="text-action"
+                                onClick={() => changeMemberRole(member.userId, "experimenter")}
+                                disabled={researchAction !== null || investigationsLoading}
+                              >Make experimenter</button>
+                            )}
+                            <button
+                              className="text-action danger"
+                              onClick={() => removeMember(member.userId)}
+                              disabled={researchAction !== null || investigationsLoading}
+                            >Remove</button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {inviteSuccess && <p className="success-banner">{inviteSuccess}</p>}
+              {inviteError && <p className="error-banner" role="alert">{inviteError}</p>}
+              {membershipStatus === "member" && (
+                <div className="invite-form">
+                  <label htmlFor="invite-subject">Invite by Cognito subject</label>
+                  <input
+                    id="invite-subject"
+                    value={inviteSubject}
+                    onChange={(event) => setInviteSubject(event.target.value)}
+                    placeholder="Cognito subject (sub)"
+                    disabled={researchAction !== null || investigationsLoading}
+                  />
+                  <select
+                    id="invite-role"
+                    value="viewer"
+                    onChange={(event) => setInviteRole(event.target.value)}
+                    disabled={researchAction !== null || investigationsLoading}
+                  >
+                    <option value="viewer">Viewer</option>
+                    <option value="editor">Editor</option>
+                    <option value="experimenter">Experimenter</option>
+                    <option value="agent">Agent</option>
+                  </select>
+                  <button
+                    className="primary-action"
+                    onClick={() => void addMember(inviteSubject, inviteRole)}
+                    disabled={!inviteSubject.trim() || researchAction !== null || investigationsLoading}
+                  >
+                    Add member
+                  </button>
+                </div>
+              )}
+            </article>
           </section>
 
           {researchError && <div className="research-error" role="alert">{researchError}</div>}
@@ -1932,6 +2235,7 @@ function App() {
             <span>Market Worlds <b>·</b> research environment</span>
             <span>Provider data can be delayed. Confirm timestamps before drawing conclusions.</span>
           </footer>
+          </>)}
         </main>
       </div>
     </div>

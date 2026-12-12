@@ -15,9 +15,17 @@ type PhantomProvider = {
   signAndSendTransaction?: (transaction: Transaction) => Promise<{ signature: string }>;
 };
 
+/** True when a Phantom wallet provider is present on `window.solana`. */
+export function isPhantomAvailable(): boolean {
+  const g = globalThis as Record<string, unknown>;
+  const wallet = (g.window as { solana?: PhantomProvider } | undefined)?.solana;
+  return Boolean(wallet?.isPhantom);
+}
+
 /** Asks Phantom to sign and send a Devnet memo. Returns the signer and the transaction signature. */
 export async function signDevnetMemo(memo: string): Promise<{ signer: string; signature: string }> {
-  const wallet = (window as unknown as { solana?: PhantomProvider }).solana;
+  const g = globalThis as Record<string, unknown>;
+  const wallet = (g.window as { solana?: PhantomProvider } | undefined)?.solana;
   if (!wallet?.isPhantom) {
     throw new Error("A Phantom wallet is required for the Devnet Memo.");
   }
