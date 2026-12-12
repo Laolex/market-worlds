@@ -1944,7 +1944,7 @@ function App() {
                   />
                   <select
                     id="invite-role"
-                    value="viewer"
+                    value={inviteRole}
                     onChange={(event) => setInviteRole(event.target.value)}
                     disabled={researchAction !== null || investigationsLoading}
                   >
