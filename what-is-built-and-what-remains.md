@@ -188,6 +188,16 @@ With the real account and a disposable database: create an investigation, captur
 - Done: the Solana signing code is loaded only when a package is signed. Main bundle 664 kB → 401 kB minified (198 → 120 kB gzip); the signing chunk is 265 kB. Vite no longer warns about chunk size. Measured 2026-12-11; the 894 kB figure recorded earlier predates later changes. Remaining large parts of the main bundle are React DOM and Yjs, which the dashboard needs on load.
 - Inspect provider freshness and failure states using real responses.
 
+### 9. Make the workspace understandable (after the agent and onboarding work)
+
+User feedback from the 2026-12-12 browser pass: the product feels unclear. Everything happens on one long page, the sidebar only scrolls within it, and little real information is given. Observed:
+
+- Five sections (market canvas, collaboration, investigation, experiment, trust) compete on one screen with no sense of which step comes next.
+- Steps are not explained: why snapshot before attaching, what a branch or a stress test is for, what an attestation proves.
+- Results are shown mostly as hashes, IDs and short labels rather than what they mean for the research question.
+
+Deferred by decision until the agent capability (`AGENT_V1_SPEC.md`) and onboarding (`ONBOARDING_V1_SPEC.md`) are in, since both change the screens and the flow. Likely directions to evaluate then: separate views per stage of the research journey, a visible "next step" for the current investigation, and plain-language explanations of each result next to its provenance details.
+
 ## Suggested order
 
 1. The end-to-end research workflow with the real account, including the browser wallet signing path.
