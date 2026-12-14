@@ -72,15 +72,7 @@ type GraphNode = {
 
 type HourlyVolumePoint = { timestamp: number; volume: number };
 type ChartPoint = HourlyVolumePoint & { x: number; y: number };
-type ResearchAction =
-  | "investigation"
-  | "evidence"
-  | "experiment"
-  | "hypothesis"
-  | "publish"
-  | "attestation"
-  | "signing"
-  | "confirming";
+type WorldRole = "owner" | "editor" | "experimenter" | "viewer" | "agent";
 
 type InvestigationRecord = {
   id: string;
@@ -399,6 +391,8 @@ function App() {
   const [authReady, setAuthReady] = useState(false);
   const [authenticated, setAuthenticated] = useState(false);
   const [principalName, setPrincipalName] = useState("");
+  const [userRole, setUserRole] = useState<WorldRole | null>(null);
+  const [userSubject, setUserSubject] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [marketRetrievedAt, setMarketRetrievedAt] = useState("");
   const [annotation, setAnnotation] = useState("");
@@ -686,11 +680,12 @@ function App() {
         const sessionResponse = await fetch("/api/auth/session", { headers: authHeaders() });
         if (!sessionResponse.ok) throw new Error("Sign-in required");
         const session = await sessionResponse.json() as {
-          principal?: { displayName?: string };
+          principal?: { subject?: string; displayName?: string };
         };
         // Prefer the email from the ID token for display; the API's subject stays the identity.
         setPrincipalName(displayNameFromIdToken(sessionStorage.getItem(OIDC_KEYS.idToken))
           ?? session.principal?.displayName ?? "Authenticated user");
+        setUserSubject(session.principal?.subject ?? null);
         setAuthenticated(true);
       } catch (e) {
         setAuthenticated(false);
