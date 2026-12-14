@@ -17,6 +17,13 @@ export type HourlyVolumeSignal = {
   reason?: string;
 };
 
+export class SignalCalculationError extends Error {
+  constructor() {
+    super("calculation_failed");
+    this.name = "SignalCalculationError";
+  }
+}
+
 const HOUR_SECONDS = 3600;
 
 function isoBucket(timestamp: number): string {
@@ -84,8 +91,28 @@ export function evaluateHourlyVolumeSignal(
   const middle = Math.floor(sorted.length / 2);
   const median = sorted.length % 2
     ? sorted[middle]
-    : (sorted[middle - 1] + sorted[middle]) / 2;
+    : sorted[middle - 1] + (sorted[middle] - sorted[middle - 1]) / 2;
+  if (median === 0) {
+    return {
+      status: "insufficient_data",
+      ruleVersion: "volume-hourly-3x-median-v2",
+      targetBucketStart: isoBucket(targetTimestamp),
+      targetVolumeUsd: target.volume,
+      baselineValidObservations: valid.length,
+      requiredValidBaselineObservations: 18,
+      baselineExpectedBuckets: 24,
+      baselineBucketStarts: baselineTimestamps.map(isoBucket),
+      inputBucketTimestamps: [...baselineTimestamps, targetTimestamp]
+        .filter((timestamp) => byTimestamp.has(timestamp))
+        .map(isoBucket),
+      missingBaselineBuckets: missing,
+      medianVolumeUsd: 0,
+      quoteCurrency: "USD",
+      reason: "zero_median_baseline"
+    };
+  }
   const threshold = 3 * median;
+  if (!Number.isFinite(threshold)) throw new SignalCalculationError();
   return {
     status: target.volume > threshold ? "signal" : "no_signal",
     ruleVersion: "volume-hourly-3x-median-v2",

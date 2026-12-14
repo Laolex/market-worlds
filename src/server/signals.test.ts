@@ -1,6 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { evaluateHourlyVolumeSignal, type HourlyCandle } from "./signals.ts";
+import {
+  evaluateHourlyVolumeSignal,
+  SignalCalculationError,
+  type HourlyCandle
+} from "./signals.ts";
 
 const NOW = Date.UTC(2026, 11, 5, 12, 30, 0);
 const TARGET = Date.UTC(2026, 11, 5, 11, 0, 0) / 1000;
@@ -24,6 +28,31 @@ test("does not signal at exactly threshold", () => {
   const rows = candles();
   rows.at(-1)!.volume = 30;
   assert.equal(evaluateHourlyVolumeSignal(rows, NOW).status, "no_signal");
+});
+
+test("zero median baseline is insufficient data, not a signal", () => {
+  const rows = candles();
+  for (const row of rows.slice(0, -1)) row.volume = 0;
+  const result = evaluateHourlyVolumeSignal(rows, NOW);
+  assert.equal(result.status, "insufficient_data");
+  assert.equal(result.reason, "zero_median_baseline");
+  assert.equal(result.medianVolumeUsd, 0);
+  assert.equal(result.thresholdVolumeUsd, undefined);
+});
+
+test("positive subnormal median remains positive", () => {
+  const rows = candles();
+  for (const row of rows) row.volume = Number.MIN_VALUE;
+  const result = evaluateHourlyVolumeSignal(rows, NOW);
+  assert.equal(result.status, "no_signal");
+  assert.equal(result.medianVolumeUsd, Number.MIN_VALUE);
+});
+
+test("non-finite threshold overflow is a calculation failure", () => {
+  const rows = candles();
+  for (const row of rows.slice(0, -1)) row.volume = Number.MAX_VALUE;
+  rows.at(-1)!.volume = Number.MAX_VALUE;
+  assert.throws(() => evaluateHourlyVolumeSignal(rows, NOW), SignalCalculationError);
 });
 
 test("accepts exactly 18 valid baseline buckets", () => {

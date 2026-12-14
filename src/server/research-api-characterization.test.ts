@@ -16,8 +16,11 @@ const VIEWER = "characterization-viewer";
 let database: pg.Pool | undefined;
 let admin: pg.Client | undefined;
 let serverProcess: ChildProcess | undefined;
+let missingKeyServerProcess: ChildProcess | undefined;
 let baseUrl = "";
+let missingKeyBaseUrl = "";
 let processOutput = "";
+let missingKeyProcessOutput = "";
 let schemaCreated = false;
 
 function scopedUrl(): string {
@@ -41,30 +44,43 @@ async function unusedPort(): Promise<number> {
   return port;
 }
 
-async function waitForApi(port: number): Promise<void> {
+async function waitForApi(
+  port: number,
+  child: ChildProcess | undefined = serverProcess,
+  getOutput: () => string = () => processOutput
+): Promise<void> {
   const deadline = Date.now() + 20_000;
+  let lastStatus: number | undefined;
   while (Date.now() < deadline) {
-    if (serverProcess && serverProcess.exitCode !== null) {
-      throw new Error(`API process exited with ${serverProcess.exitCode}: ${processOutput}`);
+    if (child && child.pid === undefined) {
+      throw new Error(`API process did not spawn: ${getOutput()}`);
+    }
+    if (child && child.exitCode !== null) {
+      throw new Error(`API process exited with ${child.exitCode}: ${getOutput()}`);
     }
     try {
       const response = await fetch(`http://127.0.0.1:${port}/api/health`);
       if (response.ok) return;
+      lastStatus = response.status;
     } catch {
       // The child has not started listening yet.
     }
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
-  throw new Error(`API process did not become ready: ${processOutput}`);
+  throw new Error(
+    `API process did not become ready (pid=${child?.pid ?? "none"}, ` +
+    `exit=${child?.exitCode ?? "running"}, http=${lastStatus ?? "unreachable"}): ${getOutput()}`
+  );
 }
 
 async function api(
   method: "GET" | "POST",
   path: string,
   subject: string | null = null,
-  body?: Record<string, unknown>
-): Promise<{ status: number; contentType: string; body: any }> {
-  const response = await fetch(`${baseUrl}${path}`, {
+  body?: Record<string, unknown>,
+  serverUrl = baseUrl
+): Promise<{ status: number; contentType: string; body: any; retryAfter: string | null }> {
+  const response = await fetch(`${serverUrl}${path}`, {
     method,
     headers: {
       ...(body === undefined ? {} : { "content-type": "application/json" }),
@@ -76,7 +92,12 @@ async function api(
   const responseBody = contentType.includes("application/json")
     ? await response.json()
     : await response.text();
-  return { status: response.status, contentType, body: responseBody };
+  return {
+    status: response.status,
+    contentType,
+    body: responseBody,
+    retryAfter: response.headers.get("retry-after")
+  };
 }
 
 async function seedObservation(
@@ -164,18 +185,49 @@ before(async () => {
   });
   serverProcess.stdout?.on("data", (chunk: Buffer) => { processOutput += chunk.toString(); });
   serverProcess.stderr?.on("data", (chunk: Buffer) => { processOutput += chunk.toString(); });
+  serverProcess.on("error", (error) => { processOutput += `spawn error: ${error.message}`; });
   baseUrl = `http://127.0.0.1:${port}`;
   await waitForApi(port);
+
+  const missingKeyPort = await unusedPort();
+  const missingKeyPreload = new URL("./fixtures/gecko-mock.mjs", import.meta.url).pathname;
+  const missingKeyNodeOptions = [
+    process.env.NODE_OPTIONS,
+    `--import=${missingKeyPreload}`
+  ].filter(Boolean).join(" ");
+  const missingKeyEnv: NodeJS.ProcessEnv = {
+    ...process.env,
+    DATABASE_URL: scopedUrl(),
+    NODE_ENV: "development",
+    MW_ALLOW_DEV_AUTH: "true",
+    PORT: String(missingKeyPort),
+    NODE_OPTIONS: missingKeyNodeOptions
+  };
+  delete missingKeyEnv.COINGECKO_API_KEY;
+  missingKeyServerProcess = spawn(
+    process.execPath,
+    ["--import", "tsx", "src/server/index.ts"],
+    { cwd: process.cwd(), env: missingKeyEnv, stdio: ["ignore", "pipe", "pipe"] }
+  );
+  missingKeyServerProcess.stdout?.on("data", (chunk: Buffer) => {
+    missingKeyProcessOutput += chunk.toString();
+  });
+  missingKeyServerProcess.stderr?.on("data", (chunk: Buffer) => {
+    missingKeyProcessOutput += chunk.toString();
+  });
+  missingKeyBaseUrl = `http://127.0.0.1:${missingKeyPort}`;
+  await waitForApi(missingKeyPort, missingKeyServerProcess, () => missingKeyProcessOutput);
 });
 
 after(async () => {
   if (skip) return;
-  const child = serverProcess;
-  if (child && child.exitCode === null && child.signalCode === null) {
-    await new Promise<void>((resolve) => {
-      child.once("exit", () => resolve());
-      child.kill("SIGTERM");
-    });
+  for (const child of [serverProcess, missingKeyServerProcess]) {
+    if (child && child.exitCode === null && child.signalCode === null) {
+      await new Promise<void>((resolve) => {
+        child.once("exit", () => resolve());
+        child.kill("SIGTERM");
+      });
+    }
   }
   await database?.end();
   if (schemaCreated) await admin?.query(`DROP SCHEMA ${schema} CASCADE`);
@@ -192,6 +244,7 @@ async function characterizeSignalApi() {
   assert.equal(signal.body.poolAddress, "A".repeat(40));
   assert.equal(signal.body.source, "coingecko-geckoterminal");
   assert.equal(signal.body.hourlyVolumes.length, 25);
+  assert.equal(signal.body.freshness, "unknown");
   assert.equal(signal.body.targetVolumeUsd, 40);
   assert.equal(signal.body.thresholdVolumeUsd, 30);
   assert.match(signal.body.retrievedAt, /^\d{4}-\d\d-\d\dT/);
@@ -200,19 +253,77 @@ async function characterizeSignalApi() {
     "hourlyVolumes", "inputBucketTimestamps", "medianVolumeUsd", "missingBaselineBuckets",
     "poolAddress", "quoteCurrency", "retrievedAt", "requiredValidBaselineObservations",
     "ruleVersion", "source", "sourceEndpoint", "status", "targetBucketStart",
-    "targetVolumeUsd", "thresholdVolumeUsd", "worldId"
+    "targetVolumeUsd", "thresholdVolumeUsd", "worldId", "freshness"
   ].sort());
 
   assert.deepEqual(
     await api("POST", `/api/worlds/${WORLD}/signals/volume`, null, { poolAddress: "bad" })
       .then(({ status, body }) => ({ status, body })),
-    { status: 400, body: { error: "invalid_pool_address" } }
+    { status: 400, body: { error: { code: "validation_error", retryable: false } } }
+  );
+  const providerRateLimit = await api("POST", `/api/worlds/${WORLD}/signals/volume`, null, {
+    poolAddress: "B".repeat(40)
+  });
+  assert.deepEqual(
+    { status: providerRateLimit.status, body: providerRateLimit.body },
+    {
+      status: 503,
+      body: { error: { code: "provider_rate_limited", retryable: true } }
+    }
+  );
+  assert.equal(providerRateLimit.retryAfter, null);
+  assert.deepEqual(
+    await api("POST", `/api/worlds/${WORLD}/signals/volume`, null, {
+      poolAddress: "C".repeat(40)
+    }).then(({ status, body }) => ({ status, body })),
+    { status: 502, body: { error: { code: "provider_transport_error", retryable: true } } }
   );
   assert.deepEqual(
     await api("POST", `/api/worlds/${WORLD}/signals/volume`, null, {
-      poolAddress: "B".repeat(40)
+      poolAddress: "T".repeat(40)
     }).then(({ status, body }) => ({ status, body })),
-    { status: 502, body: { error: "provider_error", providerStatus: 429 } }
+    { status: 504, body: { error: { code: "provider_timeout", retryable: true } } }
+  );
+  assert.deepEqual(
+    await api("POST", `/api/worlds/${WORLD}/signals/volume`, null, {
+      poolAddress: "U".repeat(40)
+    }).then(({ status, body }) => ({ status, body })),
+    { status: 504, body: { error: { code: "provider_timeout", retryable: true } } }
+  );
+  assert.deepEqual(
+    await api("POST", `/api/worlds/${WORLD}/signals/volume`, null, {
+      poolAddress: "V".repeat(40)
+    }).then(({ status, body }) => ({ status, body })),
+    { status: 502, body: { error: { code: "provider_transport_error", retryable: true } } }
+  );
+  assert.deepEqual(
+    await api("POST", `/api/worlds/${WORLD}/signals/volume`, null, {
+      poolAddress: "E".repeat(40)
+    }).then(({ status, body }) => ({ status, body })),
+    { status: 502, body: { error: { code: "provider_invalid_response" } } }
+  );
+  assert.deepEqual(
+    await api("POST", `/api/worlds/${WORLD}/signals/volume`, null, {
+      poolAddress: "F".repeat(40)
+    }).then(({ status, body }) => ({ status, body })),
+    { status: 502, body: { error: { code: "provider_invalid_response" } } }
+  );
+  assert.deepEqual(
+    await api("POST", `/api/worlds/${WORLD}/signals/volume`, null, {
+      poolAddress: "X".repeat(40)
+    }).then(({ status, body }) => ({ status, body })),
+    { status: 502, body: { error: { code: "provider_error" } } }
+  );
+  const missingKey = await api(
+    "POST",
+    `/api/worlds/${WORLD}/signals/volume`,
+    null,
+    { poolAddress: "K".repeat(40) },
+    missingKeyBaseUrl
+  );
+  assert.deepEqual(
+    { status: missingKey.status, body: missingKey.body },
+    { status: 503, body: { error: { code: "provider_unavailable", retryable: false } } }
   );
   const incomplete = await api("POST", `/api/worlds/${WORLD}/signals/volume`, null, {
     poolAddress: "D".repeat(40)
@@ -220,11 +331,31 @@ async function characterizeSignalApi() {
   assert.equal(incomplete.status, 200);
   assert.equal(incomplete.body.status, "insufficient_data");
 
-  const networkFailure = await api("POST", `/api/worlds/${WORLD}/signals/volume`, null, {
-    poolAddress: "C".repeat(40)
+  const zeroMedian = await api("POST", `/api/worlds/${WORLD}/signals/volume`, null, {
+    poolAddress: "G".repeat(40)
   });
-  assert.equal(networkFailure.status, 500);
-  assert.match(networkFailure.contentType, /text\/html/);
+  assert.equal(zeroMedian.status, 200);
+  assert.equal(zeroMedian.body.status, "insufficient_data");
+  assert.equal(zeroMedian.body.reason, "zero_median_baseline");
+
+  const overflow = await api("POST", `/api/worlds/${WORLD}/signals/volume`, null, {
+    poolAddress: "H".repeat(40)
+  });
+  assert.deepEqual(
+    { status: overflow.status, body: overflow.body },
+    { status: 422, body: { error: { code: "calculation_failed", retryable: false } } }
+  );
+
+  let localLimit: Awaited<ReturnType<typeof api>> | undefined;
+  for (let request = 0; request < 25; request += 1) {
+    localLimit = await api("POST", `/api/worlds/${WORLD}/signals/volume`, null, {
+      poolAddress: "A".repeat(40)
+    });
+    if (localLimit.status === 429) break;
+  }
+  assert.equal(localLimit?.status, 429);
+  assert.deepEqual(localLimit?.body, { error: { code: "rate_limited", retryable: true } });
+  assert.equal(localLimit?.retryAfter, "60");
 }
 
 async function characterizeSnapshotApi() {

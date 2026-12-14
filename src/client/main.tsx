@@ -215,11 +215,24 @@ async function requestJson<T>(
     throw new Error(`${action} returned an invalid server response.`);
   }
   if (!response.ok) {
-    const code = typeof payload.error === "string" ? payload.error : "";
+    const error = isRecord(payload.error) ? payload.error : null;
+    const code = typeof error?.code === "string"
+      ? error.code
+      : typeof payload.error === "string"
+        ? payload.error
+        : "";
     const knownErrors: Record<string, string> = {
       insufficient_snapshot_data: "Provider data is incomplete. Refresh the pool observation and try again.",
       provider_key_unavailable: "The market data provider is not configured on the server.",
+      provider_unavailable: "The market data provider is not configured on the server.",
       provider_error: "The market data provider rejected the request. Try again later.",
+      provider_rate_limited: "The market data provider is rate limiting requests. Try again later.",
+      provider_transport_error: "Could not connect to the market data provider. Try again later.",
+      provider_timeout: "The market data provider did not respond in time.",
+      provider_invalid_response: "The market data provider returned an invalid response.",
+      calculation_failed: "The volume signal could not be calculated from these values.",
+      validation_error: "The signal request is invalid.",
+      rate_limited: "Too many signal requests. Wait before trying again.",
       investigation_not_found: "The investigation could not be found.",
       invalid_pool_address: "The selected pool address is invalid.",
       invalid_hypothesis: "Provide both a hypothesis and its confidence basis.",
@@ -668,12 +681,15 @@ function App() {
     if (!selected) return;
     setSignal(null);
     setSignalError("");
-    fetch("/api/worlds/solana-main/signals/volume", {
-      method: "POST",
-      headers: authHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify({ poolAddress: selected.attributes.address })
-    })
-      .then((r) => r.ok ? r.json() : Promise.reject(new Error("Signal unavailable")))
+    requestJson<Record<string, unknown>>(
+      "/api/worlds/solana-main/signals/volume",
+      {
+        method: "POST",
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ poolAddress: selected.attributes.address })
+      },
+      "Signal request"
+    )
     .then((payload) => {
       setSignal(payload);
       setSignalError("");
@@ -1103,7 +1119,7 @@ function App() {
   const baselineExpectedHours = numericValue(signal?.baselineExpectedBuckets);
   const baselineRequiredHours = numericValue(signal?.requiredValidBaselineObservations);
   const signalSummary = signal
-    ? `${baselineValidHours} of ${baselineExpectedHours} baseline hours valid · ${baselineRequiredHours} required`
+    ? `${baselineValidHours} of ${baselineExpectedHours} baseline hours valid · ${baselineRequiredHours} required · Freshness unknown (no freshness policy applied)`
     : signalError
       ? "Could not load the selected pool's volume signal"
       : selected ? "Evaluates the selected pool against prior completed hours" : "Choose a pool to evaluate";

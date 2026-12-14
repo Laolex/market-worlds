@@ -2,13 +2,22 @@ import "dotenv/config";
 import crypto from "node:crypto";
 import http from "node:http";
 import pg from "pg";
-import express from "express";
+import express, { type Response } from "express";
 import cors from "cors";
 import { WebSocketServer, WebSocket } from "ws";
 import * as Y from "yjs";
 import { Connection, clusterApiUrl } from "@solana/web3.js";
 import { buildMarketInputs, runLiquidityStress } from "./market-state.ts";
-import { evaluateHourlyVolumeSignal } from "./signals.ts";
+import {
+  evaluateHourlyVolumeSignal,
+  SignalCalculationError,
+  type HourlyCandle,
+  type HourlyVolumeSignal
+} from "./signals.ts";
+import {
+  InvalidProviderResponseError,
+  parseGeckoTerminalHourlyCandles
+} from "./signal-provider.ts";
 import {
   authenticateHeaders,
   requireAuthenticated,
@@ -267,43 +276,90 @@ app.post("/api/worlds/:worldId/observations/sync", requireAuthenticated, async (
 });
 
 app.post("/api/worlds/:worldId/signals/volume", async (req, res) => {
-  const poolAddress = String(req.body.poolAddress ?? "");
+  const rawPoolAddress = req.body?.poolAddress;
+  const poolAddress = typeof rawPoolAddress === "string" ? rawPoolAddress : "";
   if (!poolAddressValid(poolAddress)) {
-    res.status(400).json({ error: "invalid_pool_address" });
+    sendSignalError(res, 400, "validation_error", false);
     return;
   }
   if (!allowSignalByClient(req.ip ?? "unknown") || !allowSignalOverall("all")) {
     res.set("Retry-After", "60");
-    res.status(429).json({ error: "rate_limited" });
+    sendSignalError(res, 429, "rate_limited", true);
     return;
   }
   const key = process.env.COINGECKO_API_KEY;
   if (!key) {
-    res.status(503).json({ error: "provider_key_unavailable" });
+    sendSignalError(res, 503, "provider_unavailable", false);
     return;
   }
   const endpoint = `/onchain/networks/solana/pools/${poolAddress}/ohlcv/hour?aggregate=1&limit=168&currency=usd`;
-  const provider = await fetch(
-    `https://pro-api.coingecko.com/api/v3${endpoint}`,
-    { headers: { "x-cg-pro-api-key": key, Accept: "application/json" } }
-  );
+  let provider: globalThis.Response;
+  try {
+    provider = await fetch(
+      `https://pro-api.coingecko.com/api/v3${endpoint}`,
+      {
+        headers: { "x-cg-pro-api-key": key, Accept: "application/json" },
+        signal: AbortSignal.timeout(10_000)
+      }
+    );
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "TimeoutError") {
+      sendSignalError(res, 504, "provider_timeout", true);
+      return;
+    }
+    if (error instanceof TypeError) {
+      sendSignalError(res, 502, "provider_transport_error", true);
+      return;
+    }
+    throw error;
+  }
   if (!provider.ok) {
-    res.status(502).json({ error: "provider_error", providerStatus: provider.status });
+    if (provider.status === 429) {
+      sendSignalError(res, 503, "provider_rate_limited", true);
+      return;
+    }
+    sendSignalError(res, 502, "provider_error");
     return;
   }
-  const payload = await provider.json();
-  const candles = (payload.data?.attributes?.ohlcv_list ?? [])
-    .filter((row: unknown) => Array.isArray(row) && row.length >= 6)
-    .map((row: number[]) => ({ timestamp: Number(row[0]), volume: Number(row[5]) }))
-    .map((row: { timestamp: number; volume: number }) => ({
-      ...row,
-      unit: "USD"
-    }));
-  const result = evaluateHourlyVolumeSignal(candles, Date.now());
+  let payload: unknown;
+  try {
+    payload = await provider.json();
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "TimeoutError") {
+      sendSignalError(res, 504, "provider_timeout", true);
+      return;
+    }
+    if (error instanceof SyntaxError) {
+      sendSignalError(res, 502, "provider_invalid_response");
+      return;
+    }
+    if (error instanceof TypeError) {
+      sendSignalError(res, 502, "provider_transport_error", true);
+      return;
+    }
+    throw error;
+  }
+  let candles: HourlyCandle[];
+  try {
+    candles = parseGeckoTerminalHourlyCandles(payload);
+  } catch (error) {
+    if (error instanceof InvalidProviderResponseError) {
+      sendSignalError(res, 502, "provider_invalid_response");
+      return;
+    }
+    throw error;
+  }
+  let result: HourlyVolumeSignal;
+  try {
+    result = evaluateHourlyVolumeSignal(candles, Date.now());
+  } catch (error) {
+    if (error instanceof SignalCalculationError) {
+      sendSignalError(res, 422, "calculation_failed", false);
+      return;
+    }
+    throw error;
+  }
   const hourlyVolumes = candles
-    .filter((candle: { timestamp: number; volume: number }) =>
-      Number.isFinite(candle.timestamp) && Number.isFinite(candle.volume) && candle.volume >= 0
-    )
     .sort((left: { timestamp: number }, right: { timestamp: number }) =>
       left.timestamp - right.timestamp
     )
@@ -316,9 +372,24 @@ app.post("/api/worlds/:worldId/signals/volume", async (req, res) => {
     poolAddress,
     source: "coingecko-geckoterminal",
     sourceEndpoint: endpoint,
-    retrievedAt: new Date().toISOString()
+    retrievedAt: new Date().toISOString(),
+    freshness: "unknown"
   });
 });
+
+function sendSignalError(
+  res: Response,
+  status: number,
+  code: string,
+  retryable?: boolean
+): void {
+  res.status(status).json({
+    error: {
+      code,
+      ...(retryable === undefined ? {} : { retryable })
+    }
+  });
+}
 
 app.post("/api/worlds/:worldId/snapshots", requireAuthenticated, async (req, res) => {
   const worldId = String(req.params.worldId);
