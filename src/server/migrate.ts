@@ -150,11 +150,24 @@ async function migrate() {
     world_id text NOT NULL REFERENCES worlds(id) ON DELETE CASCADE,
     role text NOT NULL CHECK (role IN ('owner','editor','experimenter','viewer','agent')),
     invited_by text NOT NULL REFERENCES users(id),
-    token text NOT NULL UNIQUE,
+    token_hash text NOT NULL UNIQUE,
     expires_at timestamptz NOT NULL,
     accepted_at timestamptz,
+    accepted_by text REFERENCES users(id),
     created_at timestamptz NOT NULL DEFAULT now()
   );
+  -- The first onboarding draft stored the raw token. A table created by it keeps its
+  -- rows, gains the new columns, and no longer requires the raw token. Its old invites
+  -- have no hash and so cannot be accepted.
+  ALTER TABLE membership_invites ADD COLUMN IF NOT EXISTS token_hash text;
+  ALTER TABLE membership_invites ADD COLUMN IF NOT EXISTS accepted_by text;
+  DO $$ BEGIN
+    IF EXISTS (SELECT 1 FROM information_schema.columns
+               WHERE table_name = 'membership_invites' AND column_name = 'token') THEN
+      ALTER TABLE membership_invites ALTER COLUMN token DROP NOT NULL;
+    END IF;
+  END $$;
+  CREATE UNIQUE INDEX IF NOT EXISTS membership_invites_token_hash ON membership_invites (token_hash);
 
   CREATE TABLE IF NOT EXISTS attestations (
     id text PRIMARY KEY,

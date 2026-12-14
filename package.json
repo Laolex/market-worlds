@@ -15,7 +15,8 @@
     "probe:verifier-browser": "tsx scripts/verifier-browser-check.ts",
     "evidence:collaboration": "tsx scripts/collaboration-evidence.ts",
     "audit:a11y": "tsx scripts/a11y-audit.ts",
-    "probe:nav-browser": "tsx scripts/nav-browser-check.ts"
+    "probe:nav-browser": "tsx scripts/nav-browser-check.ts",
+    "probe:membership-security": "tsx scripts/membership-security-probes.ts"
   },
   "dependencies": {
     "@solana/spl-memo": "^0.2.5",

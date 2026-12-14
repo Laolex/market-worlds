@@ -423,9 +423,7 @@ function App() {
   const [inviteTokenInput, setInviteTokenInput] = useState("");
   const [inviteError, setInviteError] = useState("");
   const [inviteSuccess, setInviteSuccess] = useState("");
-  const [inviteSubject, setInviteSubject] = useState("");
   const [inviteRole, setInviteRole] = useState("viewer");
-  const [inviteDisplayName, setInviteDisplayName] = useState("");
   const [acceptingInvite, setAcceptingInvite] = useState(false);
   const searchInput = useRef<HTMLInputElement>(null);
   // Sidebar: mark the section in view, and give every click visible feedback.
@@ -1249,7 +1247,7 @@ function App() {
       "Adding the member"
     );
     await loadMembers();
-    setInviteSuccess(`Added ${created.subject} as ${created.role}.`);
+    setInviteSuccess(`Added member with role ${created.role}.`);
     return created;
   }
 
@@ -1297,25 +1295,18 @@ function App() {
     setInviteSuccess(`Invite created for ${created.role}. Share the token: ${created.token}`);
   }
 
-  async function acceptInvite(token: string, subject: string, displayName: string) {
+  async function acceptInvite(token: string) {
     setAcceptingInvite(true);
     setInviteError("");
     try {
-      const accepted = await requestJson<{ worldId: string; userId: string; subject: string; displayName: string; role: string }>(
+      const accepted = await requestJson<{ worldId: string; userId: string; role: string }>(
         `/api/invites/${encodeURIComponent(token)}/accept`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ subject, displayName })
-        },
+        { method: "POST", headers: authHeaders() },
         "Accepting the invite"
       );
-      setInviteSuccess(`Welcome, ${accepted.displayName}. You are now a ${accepted.role} of ${accepted.worldId}. Sign in to continue.`);
-      setInviteSubject("");
-      setInviteDisplayName("");
-    } catch {
-      // error already set by requestJson via withResearchAction? No—this is direct.
-      throw new Error("Invite acceptance failed.");
+      setInviteSuccess(`You are now a ${accepted.role} of this world. The page will reload.`);
+      setInviteTokenInput("");
+      window.setTimeout(() => location.reload(), 1200);
     } finally {
       setAcceptingInvite(false);
     }
@@ -1502,7 +1493,10 @@ function App() {
               </div>
               <div className="welcome-card">
                 <h2>Accept an invite</h2>
-                <p>Enter the invite token you received from a world operator, along with your Cognito subject and display name.</p>
+                {!authenticated
+                  ? <p>Sign in before accepting an invite.</p>
+                  : <p>You are signed in as <strong>{principalName || "you"}</strong>. Paste the token below.</p>
+                }
                 <label htmlFor="accept-invite-token">Invite token</label>
                 <input
                   id="accept-invite-token"
@@ -1511,29 +1505,10 @@ function App() {
                   placeholder="Paste the invite token"
                   disabled={acceptingInvite}
                 />
-                <label htmlFor="accept-invite-subject">Cognito subject (sub)</label>
-                <input
-                  id="accept-invite-subject"
-                  value={inviteSubject}
-                  onChange={(event) => setInviteSubject(event.target.value)}
-                  placeholder="Your Cognito subject ID"
-                  disabled={acceptingInvite}
-                />
-                <label htmlFor="accept-invite-display-name">Display name</label>
-                <input
-                  id="accept-invite-display-name"
-                  value={inviteDisplayName}
-                  onChange={(event) => setInviteDisplayName(event.target.value)}
-                  placeholder="How you will appear to other members"
-                  disabled={acceptingInvite}
-                />
                 <button
                   className="primary-action"
-                  onClick={() => {
-                    if (!inviteTokenInput.trim() || !inviteSubject.trim()) return;
-                    void acceptInvite(inviteTokenInput, inviteSubject, inviteDisplayName);
-                  }}
-                  disabled={!inviteTokenInput.trim() || !inviteSubject.trim() || acceptingInvite}
+                  onClick={() => { if (!inviteTokenInput.trim() || !authenticated) return; void acceptInvite(inviteTokenInput); }}
+                  disabled={!inviteTokenInput.trim() || !authenticated || acceptingInvite}
                 >
                   {acceptingInvite ? "Accepting…" : "Accept invite"}
                 </button>
@@ -1543,25 +1518,7 @@ function App() {
             </section>
           )}
           {membershipStatus !== "non-member" && (
-            <>
-          {error && <div className="error-banner" role="alert">{error}</div>}
-
-          <section className="page-intro">
-            <div>
-              <div className="eyebrow">MARKET WORLD <span className="intro-divider" /> SOLANA</div>
-              <h1>See how the market <em>connects.</em></h1>
-              <p>Explore pool activity, follow shared-token links, and build a research trail.</p>
-            </div>
-            <button
-              className="primary-action"
-              onClick={() => authenticated ? void createInvestigation() : void signIn()}
-              disabled={!selected || researchAction !== null || investigationsLoading}
-              title={authenticated ? "Start an investigation for the selected pool" : "Sign in to create an investigation"}
-            >
-              <Plus size={15} weight="bold" aria-hidden="true" /> New investigation
-            </button>
-          </section>
-
+          <>
           {!authenticated && (
             <div className="public-notice">
               <span className="notice-label"><Info size={15} weight="regular" aria-hidden="true" /> Read-only market view</span>
@@ -1934,14 +1891,13 @@ function App() {
               {inviteError && <p className="error-banner" role="alert">{inviteError}</p>}
               {membershipStatus === "member" && (
                 <div className="invite-form">
-                  <label htmlFor="invite-subject">Invite by Cognito subject</label>
+                  <label htmlFor="invite-subject">Invite by Cognito subject (sub)</label>
                   <input
                     id="invite-subject"
-                    value={inviteSubject}
-                    onChange={(event) => setInviteSubject(event.target.value)}
-                    placeholder="Cognito subject (sub)"
-                    disabled={researchAction !== null || investigationsLoading}
-                  />
+                    className="member-add-subject"
+                    placeholder="Cognito subject from their Cognito profile"
+                    defaultValue=""
+                    />
                   <select
                     id="invite-role"
                     value={inviteRole}
@@ -1955,8 +1911,11 @@ function App() {
                   </select>
                   <button
                     className="primary-action"
-                    onClick={() => void addMember(inviteSubject, inviteRole)}
-                    disabled={!inviteSubject.trim() || researchAction !== null || investigationsLoading}
+                    onClick={() => {
+                      const sub = (document.querySelector('.member-add-subject') as HTMLInputElement | null)?.value.trim();
+                      if (sub) void addMember(sub, inviteRole);
+                    }}
+                    disabled={researchAction !== null || investigationsLoading}
                   >
                     Add member
                   </button>

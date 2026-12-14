@@ -229,6 +229,22 @@ function auditRoutes(source: string): string[] {
       }
       continue;
     }
+    if ([
+      "POST /api/worlds/:worldId/members",
+      "PATCH /api/worlds/:worldId/members/:userId",
+      "DELETE /api/worlds/:worldId/members/:userId",
+      "POST /api/worlds/:worldId/invites"
+    ].includes(id)) {
+      if (!authenticated) problems.push(`${id}: must require authentication`);
+      if (!route.body.includes("decideMembership(")) problems.push(`${id}: must use decideMembership`);
+      if (!route.body.includes("inWorldTransaction(")) problems.push(`${id}: must use inWorldTransaction`);
+      continue;
+    }
+    if (id === "POST /api/invites/:token/accept") {
+      if (!authenticated) problems.push(`${id}: must require authentication`);
+      if (!route.body.includes("looksLikeInviteToken(")) problems.push(`${id}: must validate token format`);
+      continue;
+    }
     if (id === "POST /api/attestations/:id/register") {
       if (!write) problems.push(`${id}: must use ensureWorldWriteAccess`);
       if (!route.body.includes("looksLikeTransactionSignature(") || !route.body.includes("looksLikeWalletAddress(")) {
@@ -275,6 +291,12 @@ test("route audit: every route in index.ts follows the access rule", () => {
     "GET /api/worlds/:worldId/investigations",
     "GET /api/worlds/:worldId/members",
     "GET /api/investigations/:id",
+    "GET /api/worlds/:worldId/members",
+    "POST /api/worlds/:worldId/members",
+    "PATCH /api/worlds/:worldId/members/:userId",
+    "DELETE /api/worlds/:worldId/members/:userId",
+    "POST /api/worlds/:worldId/invites",
+    "POST /api/invites/:token/accept",
     "POST /api/worlds/:worldId/signals/volume",
     "POST /api/collaboration/:worldId/ticket"
   ]) {

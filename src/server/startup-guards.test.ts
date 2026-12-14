@@ -130,5 +130,10 @@ test("index.ts takes the instance lock before listening and gates bootstrap on t
   const gateAt = role.indexOf("mayBootstrapOwner(");
   assert.ok(gateAt > 0 && gateAt < insertAt, "the owner insert must sit behind mayBootstrapOwner");
   assert.match(role, /\n\s*if \(mayBootstrapOwner\(\{/, "mayBootstrapOwner must be the entire condition, not one operand");
-  assert.equal((source.match(/INSERT INTO world_members/g) ?? []).length, 3, "expected bootstrap + member add + invite accept membership inserts");
+  // The hardened routes use addMembership() instead of inline INSERT statements.
+  assert.ok(source.includes("async function addMembership("), "membership inserts must go through addMembership");
+  assert.equal((source.match(/INSERT INTO world_members/g) ?? []).length, 2,
+    "two direct INSERTs: one in the bootstrap, one in addMembership() — route handlers must not add more");
+  assert.ok(source.includes("inWorldTransaction("), "membership mutations must use inWorldTransaction");
+  assert.ok(source.includes("decideMembership("), "membership mutations must use decideMembership");
 });
