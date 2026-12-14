@@ -29,6 +29,7 @@ import {
   type WorldRole
 } from "./collaboration-security.ts";
 import { createWorldAccessGuards } from "./world-access.ts";
+import { poolAddressValid, registerInvestigationRoutes } from "./investigation-routes.ts";
 import {
   canonicalJson,
   extractMemoDigest,
@@ -81,9 +82,6 @@ const pendingConnections = createConnectionGate({ perClient: 10, total: 200 });
 const allowUpgradeAttempt = createSlidingWindowRateLimiter(60, 60_000);
 const allowTicketBySubject = createSlidingWindowRateLimiter(10, 60_000);
 
-function poolAddressValid(value: string): boolean {
-  return /^([A-Za-z0-9]{32,64})$/.test(value);
-}
 
 function documentId(worldId: string): string {
   return `world/${worldId}/draft/shared`;
@@ -137,6 +135,7 @@ async function worldRoleForSubject(subject: string, worldId: string): Promise<Wo
 
 const { ensureWorldReadAccess, ensureWorldWriteAccess } =
   createWorldAccessGuards(worldRoleForPrincipal);
+registerInvestigationRoutes(app, { pool, requireAuthenticated, ensureWorldWriteAccess });
 app.get("/api/health", (_req, res) => {
   res.json({ status: "ok", service: "market-worlds" });
 });
@@ -535,23 +534,6 @@ app.get("/api/branches/:branchId/compare", requireAuthenticated, async (req, res
   res.json({ data: result.rows });
 });
 
-app.post("/api/worlds/:worldId/investigations", requireAuthenticated, async (req, res) => {
-  const worldId = String(req.params.worldId);
-  if (!(await ensureWorldWriteAccess(req as AuthenticatedRequest, res, worldId))) return;
-  const poolAddress = String(req.body.poolAddress ?? "");
-  const question = String(req.body.question ?? "").trim();
-  if (!poolAddressValid(poolAddress) || question.length < 3) {
-    res.status(400).json({ error: "invalid_investigation" });
-    return;
-  }
-  const id = crypto.randomUUID();
-  await pool.query(
-    "INSERT INTO investigations (id,world_id,pool_address,question) VALUES ($1,$2,$3,$4)",
-    [id, worldId, poolAddress, question]
-  );
-  res.json({ id, worldId, poolAddress, question, status: "draft" });
-});
-
 app.get("/api/worlds/:worldId/investigations", requireAuthenticated, async (req, res) => {
   const worldId = String(req.params.worldId);
   if (!(await ensureWorldReadAccess(req as AuthenticatedRequest, res, worldId))) return;
@@ -593,89 +575,6 @@ app.get("/api/worlds/:worldId/investigations", requireAuthenticated, async (req,
     [worldId]
   );
   res.json({ data: result.rows });
-});
-
-app.post("/api/investigations/:id/hypotheses", requireAuthenticated, async (req, res) => {
-  const investigation = await pool.query(
-    "SELECT world_id FROM investigations WHERE id=$1",
-    [String(req.params.id)]
-  );
-  if (investigation.rowCount !== 1) {
-    res.status(404).json({ error: "investigation_not_found" });
-    return;
-  }
-  if (!(await ensureWorldWriteAccess(req as AuthenticatedRequest, res, investigation.rows[0].world_id))) return;
-  const statement = String(req.body.statement ?? "").trim();
-  const confidenceBasis = String(req.body.confidenceBasis ?? "").trim();
-  if (statement.length < 3 || confidenceBasis.length < 3) {
-    res.status(400).json({ error: "invalid_hypothesis" });
-    return;
-  }
-  const id = crypto.randomUUID();
-  await pool.query(
-    `INSERT INTO hypotheses
-     (id,investigation_id,statement,evidence_for,evidence_against,confidence_basis)
-     VALUES ($1,$2,$3,$4::jsonb,$5::jsonb,$6)`,
-    [id, req.params.id, statement,
-      JSON.stringify(req.body.evidenceFor ?? []),
-      JSON.stringify(req.body.evidenceAgainst ?? []), confidenceBasis]
-  );
-  res.json({ id, statement, confidenceBasis, status: "proposed" });
-});
-
-app.post("/api/investigations/:id/evidence", requireAuthenticated, async (req, res) => {
-  const investigation = await pool.query(
-    "SELECT world_id FROM investigations WHERE id=$1",
-    [String(req.params.id)]
-  );
-  if (investigation.rowCount !== 1) {
-    res.status(404).json({ error: "investigation_not_found" });
-    return;
-  }
-  if (!(await ensureWorldWriteAccess(req as AuthenticatedRequest, res, investigation.rows[0].world_id))) return;
-  const summary = String(req.body.summary ?? "").trim();
-  const source = String(req.body.source ?? "").trim();
-  if (summary.length < 3 || source.length < 3) {
-    res.status(400).json({ error: "invalid_evidence" });
-    return;
-  }
-  const id = crypto.randomUUID();
-  await pool.query(
-    `INSERT INTO evidence
-     (id,investigation_id,kind,source,observation_refs,summary,quality)
-     VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7)`,
-    [id, req.params.id, String(req.body.kind ?? "observation"), source,
-      JSON.stringify(req.body.observationRefs ?? []), summary,
-      String(req.body.quality ?? "partial")]
-  );
-  res.json({ id, summary, source });
-});
-
-app.post("/api/investigations/:id/publish", requireAuthenticated, async (req, res) => {
-  const investigation = await pool.query(
-    "SELECT world_id FROM investigations WHERE id=$1",
-    [String(req.params.id)]
-  );
-  if (investigation.rowCount !== 1) {
-    res.status(404).json({ error: "investigation_not_found" });
-    return;
-  }
-  if (!(await ensureWorldWriteAccess(req as AuthenticatedRequest, res, investigation.rows[0].world_id))) return;
-  const conclusion = String(req.body.conclusion ?? "").trim();
-  if (conclusion.length < 3) {
-    res.status(400).json({ error: "invalid_conclusion" });
-    return;
-  }
-  const result = await pool.query(
-    `UPDATE investigations SET status='published',conclusion=$1,published_at=now(),
-     version=version+1 WHERE id=$2 RETURNING *`,
-    [conclusion, req.params.id]
-  );
-  if (result.rowCount !== 1) {
-    res.status(404).json({ error: "investigation_not_found" });
-    return;
-  }
-  res.json({ investigation: result.rows[0] });
 });
 
 app.get("/api/investigations/:id", requireAuthenticated, async (req, res) => {

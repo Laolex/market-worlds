@@ -189,7 +189,7 @@ test("the role lookup receives the requested world, so membership is per world",
 type RouteBlock = { method: string; path: string; body: string };
 
 function extractRoutes(source: string): RouteBlock[] {
-  const routePattern = /^app\.(get|post|put|patch|delete)\(\s*"([^"]+)"/gm;
+  const routePattern = /^\s*app\.(get|post|put|patch|delete)\(\s*"([^"]+)"/gm;
   const starts = [...source.matchAll(routePattern)].map((match) => ({
     method: match[1]!.toUpperCase(),
     path: match[2]!,
@@ -235,6 +235,15 @@ function auditRoutes(source: string): string[] {
       }
       continue;
     }
+    if (id === "POST /api/investigations/:id/publish") {
+      // Publishing is not a draft write: it needs the publish policy, which
+      // refuses agents and viewers, rechecked inside the publishing transaction.
+      if (!write) problems.push(`${id}: must use ensureWorldWriteAccess`);
+      if (!route.body.includes("publishDecision(")) {
+        problems.push(`${id}: must apply publishDecision, not draft write access alone`);
+      }
+      continue;
+    }
     if (id === "POST /api/worlds/:worldId/signals/volume") {
       if (authenticated || read || write) continue; // may later be authenticated
       if (!route.body.includes("allowSignalByClient(") || !route.body.includes("allowSignalOverall(")) {
@@ -265,7 +274,9 @@ function auditRoutes(source: string): string[] {
 }
 
 test("route audit: every route in index.ts follows the access rule", () => {
-  const source = fs.readFileSync(new URL("./index.ts", import.meta.url), "utf8");
+  const source = ["./index.ts", "./investigation-routes.ts"]
+    .map((file) => fs.readFileSync(new URL(file, import.meta.url), "utf8"))
+    .join("\n");
   const routes = extractRoutes(source).map((route) => `${route.method} ${route.path}`);
   // Guard against the extractor silently matching nothing.
   assert.ok(routes.length >= 19, `expected at least 19 routes, found ${routes.length}`);
@@ -273,6 +284,7 @@ test("route audit: every route in index.ts follows the access rule", () => {
     "GET /api/branches/:branchId/compare",
     "GET /api/worlds/:worldId/investigations",
     "GET /api/investigations/:id",
+    "POST /api/investigations/:id/publish",
     "POST /api/worlds/:worldId/signals/volume",
     "POST /api/collaboration/:worldId/ticket"
   ]) {
@@ -310,6 +322,9 @@ test("route audit negative controls: it fails on the defects this change fixes",
   const unlimitedSignal = `app.post("/api/worlds/:worldId/signals/volume", async (req, res) => {\n  res.json({});\n});\n`;
   assert.match(auditRoutes(unlimitedSignal).join("\n"), /no rate limit/);
 
+  const publishWithDraftAccessOnly =
+    `app.post("/api/investigations/:id/publish", requireAuthenticated, async (req, res) => {\n  if (!(await ensureWorldWriteAccess(req, res, "w"))) return;\n});\n`;
+  assert.match(auditRoutes(publishWithDraftAccessOnly).join("\n"), /must apply publishDecision/);
   const newPublicRoute = `app.get("/api/secret", async (req, res) => {\n  res.json({});\n});\n`;
   assert.match(auditRoutes(newPublicRoute).join("\n"), /not on the public allowlist/);
 });

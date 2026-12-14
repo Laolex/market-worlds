@@ -223,7 +223,12 @@ async function requestJson<T>(
       investigation_not_found: "The investigation could not be found.",
       invalid_pool_address: "The selected pool address is invalid.",
       invalid_hypothesis: "Provide both a hypothesis and its confidence basis.",
-      invalid_conclusion: "Write a conclusion before publishing."
+      invalid_conclusion: "Write a conclusion before publishing.",
+      agent_cannot_publish: "Agent identities cannot publish. A human owner or editor must publish.",
+      publish_permission_required: "Your role cannot publish. Ask a world owner or editor.",
+      world_membership_required: "You are no longer a member of this world.",
+      already_published: "This investigation is already published.",
+      publication_requirements_unmet: "Add at least one hypothesis and one piece of evidence before publishing."
     };
     throw new Error(knownErrors[code] ?? `${action} failed (HTTP ${response.status}).`);
   }

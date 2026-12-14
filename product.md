@@ -42,7 +42,7 @@ V1 focuses on Solana liquidity pools. It combines public market exploration with
 
 ### Intended permission matrix
 
-| Capability | Public visitor | Viewer | Owner, editor, experimenter, agent |
+| Capability | Public visitor | Viewer | Owner, editor, experimenter, agent (except where stated) |
 |---|---:|---:|---:|
 | View public market data | Yes | Yes | Yes |
 | Read world collaboration document | No | Yes | Yes |
@@ -50,7 +50,8 @@ V1 focuses on Solana liquidity pools. It combines public market exploration with
 | Read investigations and evidence | No | Yes | Yes |
 | Create or change investigations, hypotheses, and evidence | No | No | Yes |
 | Create snapshots, branches, or experiment runs | No | No | Yes |
-| Publish conclusions or prepare attestations | No | No | Yes |
+| Prepare attestations | No | No | Yes |
+| Publish conclusions | No | No | Owner and editor. Experimenter only with an explicit `publish` grant in `document_permissions` for that investigation. Agent never. |
 
 This is the intended product policy. The API enforces it with separate read and write guards; the UI experience for a viewer still has to be checked (see what-is-built-and-what-remains.md).
 

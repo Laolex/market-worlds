@@ -64,3 +64,52 @@ test("fails when target bucket is missing or invalid", () => {
   invalid.at(-1)!.volume = Number.POSITIVE_INFINITY;
   assert.equal(evaluateHourlyVolumeSignal(invalid, NOW).reason, "invalid_target_volume_or_unit");
 });
+
+test("equivalent candles produce identical output regardless of provider order", () => {
+  const rows = candles();
+  assert.deepEqual(
+    evaluateHourlyVolumeSignal(rows, NOW),
+    evaluateHourlyVolumeSignal([...rows].reverse(), NOW)
+  );
+});
+
+test("invalid baseline values are counted as missing observations", () => {
+  const rows = candles();
+  rows[0].volume = Number.NaN;
+  rows[1].volume = -1;
+  rows[2].unit = "SOL";
+  const result = evaluateHourlyVolumeSignal(rows, NOW);
+  assert.equal(result.status, "signal");
+  assert.equal(result.baselineValidObservations, 21);
+  assert.deepEqual(result.missingBaselineBuckets, [
+    new Date((TARGET - 24 * 3600) * 1000).toISOString(),
+    new Date((TARGET - 23 * 3600) * 1000).toISOString(),
+    new Date((TARGET - 22 * 3600) * 1000).toISOString()
+  ]);
+});
+
+test("signal result exposes its established rule, window and threshold fields", () => {
+  const result = evaluateHourlyVolumeSignal(candles(), NOW);
+  assert.deepEqual(
+    {
+      status: result.status,
+      ruleVersion: result.ruleVersion,
+      baselineExpectedBuckets: result.baselineExpectedBuckets,
+      baselineValidObservations: result.baselineValidObservations,
+      targetBucketStart: result.targetBucketStart,
+      medianVolumeUsd: result.medianVolumeUsd,
+      thresholdVolumeUsd: result.thresholdVolumeUsd,
+      targetVolumeUsd: result.targetVolumeUsd
+    },
+    {
+      status: "signal",
+      ruleVersion: "volume-hourly-3x-median-v2",
+      baselineExpectedBuckets: 24,
+      baselineValidObservations: 24,
+      targetBucketStart: new Date(TARGET * 1000).toISOString(),
+      medianVolumeUsd: 10,
+      thresholdVolumeUsd: 30,
+      targetVolumeUsd: 40
+    }
+  );
+});
