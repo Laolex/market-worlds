@@ -93,6 +93,13 @@ const pendingConnections = createConnectionGate({ perClient: 10, total: 200 });
 const allowUpgradeAttempt = createSlidingWindowRateLimiter(60, 60_000);
 const allowTicketBySubject = createSlidingWindowRateLimiter(10, 60_000);
 
+// Agent-specific rate limits (AGENT_V1_SPEC.md §6).
+// Provisional limits, per-process (single-instance deployment only).
+const allowAgentObservationSync = createSlidingWindowRateLimiter(10, 60_000);
+const allowAgentExperimentRun = createSlidingWindowRateLimiter(5, 60_000);
+const allowAgentHypothesis = createSlidingWindowRateLimiter(20, 60_000);
+const allowAgentAttestation = createSlidingWindowRateLimiter(3, 60_000);
+
 function poolAddressValid(value: string): boolean {
   return /^([A-Za-z0-9]{32,64})$/.test(value);
 }
@@ -196,6 +203,14 @@ app.get("/api/market/pools", async (_req, res) => {
 app.post("/api/worlds/:worldId/observations/sync", requireAuthenticated, async (req, res) => {
   const worldId = String(req.params.worldId);
   if (!(await ensureWorldWriteAccess(req as AuthenticatedRequest, res, worldId))) return;
+  const actor = (req as AuthenticatedRequest).principal!;
+  // Agent-specific rate limit: 10 observation syncs per agent per minute.
+  const actorRole = await worldRoleForPrincipal(actor, worldId);
+  if (actorRole === "agent" && !allowAgentObservationSync(actor.subject)) {
+    res.set("Retry-After", "60");
+    res.status(429).json({ error: "rate_limited" });
+    return;
+  }
   const poolAddress = String(req.body.poolAddress ?? "");
   if (!poolAddressValid(poolAddress)) {
     res.status(400).json({ error: "invalid_pool_address" });
@@ -341,6 +356,7 @@ app.post("/api/worlds/:worldId/signals/volume", async (req, res) => {
 app.post("/api/worlds/:worldId/snapshots", requireAuthenticated, async (req, res) => {
   const worldId = String(req.params.worldId);
   if (!(await ensureWorldWriteAccess(req as AuthenticatedRequest, res, worldId))) return;
+  const actor = (req as AuthenticatedRequest).principal!;
   const poolAddress = String(req.body.poolAddress ?? "");
   if (!poolAddressValid(poolAddress)) {
     res.status(400).json({ error: "invalid_pool_address" });
@@ -431,12 +447,12 @@ app.post("/api/worlds/:worldId/snapshots", requireAuthenticated, async (req, res
       .update(canonicalJson(manifest)).digest("hex");
     const snapshotId = crypto.randomUUID();
     await client.query(
-      `INSERT INTO snapshots (id,world_id,sequence,manifest_hash,canonical_manifest)
-       VALUES ($1,$2,$3,$4,$5::jsonb)`,
-      [snapshotId, worldId, sequence, manifestHash, canonicalJson(manifest)]
+      `INSERT INTO snapshots (id,world_id,sequence,manifest_hash,canonical_manifest,created_by)
+       VALUES ($1,$2,$3,$4,$5::jsonb,$6)`,
+      [snapshotId, worldId, sequence, manifestHash, canonicalJson(manifest), actor.subject]
     );
     await client.query("COMMIT");
-    res.json({ id: snapshotId, manifestHash, manifest });
+    res.json({ id: snapshotId, manifestHash, manifest, createdBy: actor.subject });
   } catch {
     await client.query("ROLLBACK");
     res.status(500).json({ error: "snapshot_failed" });
@@ -455,6 +471,7 @@ app.post("/api/snapshots/:snapshotId/branches", requireAuthenticated, async (req
     return;
   }
   if (!(await ensureWorldWriteAccess(req as AuthenticatedRequest, res, snapshot.rows[0].world_id))) return;
+  const actor = (req as AuthenticatedRequest).principal!;
   const assumptionCheck = validateBranchAssumptions(req.body.assumptions);
   if (!assumptionCheck.ok) {
     res.status(400).json(assumptionCheck.body);
@@ -462,11 +479,11 @@ app.post("/api/snapshots/:snapshotId/branches", requireAuthenticated, async (req
   }
   const branchId = crypto.randomUUID();
   const result = await pool.query(
-    `INSERT INTO branches (id,world_id,snapshot_id,name,assumptions)
-     SELECT $1,world_id,id,$2,$3::jsonb FROM snapshots WHERE id=$4
-     RETURNING id,world_id,snapshot_id,name,assumptions`,
+    `INSERT INTO branches (id,world_id,snapshot_id,name,assumptions,created_by)
+     SELECT $1,world_id,id,$2,$3::jsonb,$4 FROM snapshots WHERE id=$5
+     RETURNING id,world_id,snapshot_id,name,assumptions,created_by`,
     [branchId, String(req.body.name ?? "Liquidity stress"),
-      JSON.stringify(assumptionCheck.assumptions), req.params.snapshotId]
+      JSON.stringify(assumptionCheck.assumptions), actor.subject, req.params.snapshotId]
   );
   if (result.rowCount !== 1) {
     res.status(404).json({ error: "snapshot_not_found" });
@@ -485,6 +502,14 @@ app.post("/api/branches/:branchId/runs", requireAuthenticated, async (req, res) 
     return;
   }
   if (!(await ensureWorldWriteAccess(req as AuthenticatedRequest, res, branchWorld.rows[0].world_id))) return;
+  const actor = (req as AuthenticatedRequest).principal!;
+  // Agent-specific rate limit: 5 experiment runs per agent per minute.
+  const actorRole = await worldRoleForPrincipal(actor, branchWorld.rows[0].world_id);
+  if (actorRole === "agent" && !allowAgentExperimentRun(actor.subject)) {
+    res.set("Retry-After", "60");
+    res.status(429).json({ error: "rate_limited" });
+    return;
+  }
   const branch = await pool.query(
     `SELECT b.*,s.canonical_manifest,s.manifest_hash,s.sequence
      FROM branches b JOIN snapshots s ON s.id=b.snapshot_id
@@ -531,13 +556,13 @@ app.post("/api/branches/:branchId/runs", requireAuthenticated, async (req, res) 
   const runId = crypto.randomUUID();
   await pool.query(
     `INSERT INTO experiment_runs
-     (id,branch_id,model_version,input_hash,inputs,outputs,status)
-     VALUES ($1,$2,$3,$4,$5::jsonb,$6::jsonb,'completed')`,
+     (id,branch_id,model_version,input_hash,inputs,outputs,status,created_by)
+     VALUES ($1,$2,$3,$4,$5::jsonb,$6::jsonb,'completed',$7)`,
     [runId, req.params.branchId, "liquidity-stress-2", inputsHash,
-      canonicalJson(inputs), canonicalJson(outputs)]
+      canonicalJson(inputs), canonicalJson(outputs), actor.subject]
   );
   res.json({ id: runId, modelVersion: "liquidity-stress-2",
-    inputsHash, inputs, outputs });
+    inputsHash, inputs, outputs, createdBy: actor.subject });
 });
 
 app.get("/api/branches/:branchId/compare", requireAuthenticated, async (req, res) => {
@@ -588,6 +613,7 @@ app.get("/api/worlds/:worldId/runs", requireAuthenticated, async (req, res) => {
 app.post("/api/worlds/:worldId/investigations", requireAuthenticated, async (req, res) => {
   const worldId = String(req.params.worldId);
   if (!(await ensureWorldWriteAccess(req as AuthenticatedRequest, res, worldId))) return;
+  const actor = (req as AuthenticatedRequest).principal!;
   const poolAddress = String(req.body.poolAddress ?? "");
   const question = String(req.body.question ?? "").trim();
   if (!poolAddressValid(poolAddress) || question.length < 3) {
@@ -596,10 +622,10 @@ app.post("/api/worlds/:worldId/investigations", requireAuthenticated, async (req
   }
   const id = crypto.randomUUID();
   await pool.query(
-    "INSERT INTO investigations (id,world_id,pool_address,question) VALUES ($1,$2,$3,$4)",
-    [id, worldId, poolAddress, question]
+    "INSERT INTO investigations (id,world_id,pool_address,question,created_by) VALUES ($1,$2,$3,$4,$5)",
+    [id, worldId, poolAddress, question, actor.subject]
   );
-  res.json({ id, worldId, poolAddress, question, status: "draft" });
+  res.json({ id, worldId, poolAddress, question, status: "draft", createdBy: actor.subject });
 });
 
 app.get("/api/worlds/:worldId/investigations", requireAuthenticated, async (req, res) => {
@@ -608,11 +634,11 @@ app.get("/api/worlds/:worldId/investigations", requireAuthenticated, async (req,
   const result = await pool.query(
     `SELECT i.id, i.world_id AS "worldId", i.pool_address AS "poolAddress",
             i.question, i.status, i.conclusion, i.version,
-            i.published_at AS "publishedAt", i.created_at AS "createdAt",
+            i.published_at AS "publishedAt", i.created_at AS "createdAt", i.created_by AS "createdBy",
        COALESCE((
          SELECT json_agg(json_build_object(
            'id',h.id,'statement',h.statement,'confidenceBasis',h.confidence_basis,
-           'status',h.status,'createdAt',h.created_at
+           'status',h.status,'createdAt',h.created_at, 'createdBy', h.created_by
          ) ORDER BY h.created_at DESC)
          FROM hypotheses h WHERE h.investigation_id=i.id
        ), '[]'::json) AS hypotheses,
@@ -620,7 +646,7 @@ app.get("/api/worlds/:worldId/investigations", requireAuthenticated, async (req,
          SELECT json_agg(json_build_object(
            'id',e.id,'kind',e.kind,'source',e.source,
            'observationRefs',e.observation_refs,'summary',e.summary,
-           'quality',e.quality,'createdAt',e.created_at
+           'quality',e.quality,'createdAt',e.created_at, 'createdBy', e.created_by
          ) ORDER BY e.created_at DESC)
          FROM evidence e WHERE e.investigation_id=i.id
        ), '[]'::json) AS evidence,
@@ -984,6 +1010,14 @@ app.post("/api/investigations/:id/hypotheses", requireAuthenticated, async (req,
     return;
   }
   if (!(await ensureWorldWriteAccess(req as AuthenticatedRequest, res, investigation.rows[0].world_id))) return;
+  const actor = (req as AuthenticatedRequest).principal!;
+  // Agent-specific rate limit: 20 hypotheses per agent per minute.
+  const actorRole = await worldRoleForPrincipal(actor, investigation.rows[0].world_id);
+  if (actorRole === "agent" && !allowAgentHypothesis(actor.subject)) {
+    res.set("Retry-After", "60");
+    res.status(429).json({ error: "rate_limited" });
+    return;
+  }
   const statement = String(req.body.statement ?? "").trim();
   const confidenceBasis = String(req.body.confidenceBasis ?? "").trim();
   if (statement.length < 3 || confidenceBasis.length < 3) {
@@ -993,13 +1027,13 @@ app.post("/api/investigations/:id/hypotheses", requireAuthenticated, async (req,
   const id = crypto.randomUUID();
   await pool.query(
     `INSERT INTO hypotheses
-     (id,investigation_id,statement,evidence_for,evidence_against,confidence_basis)
-     VALUES ($1,$2,$3,$4::jsonb,$5::jsonb,$6)`,
+     (id,investigation_id,statement,evidence_for,evidence_against,confidence_basis,created_by)
+     VALUES ($1,$2,$3,$4::jsonb,$5::jsonb,$6,$7)`,
     [id, req.params.id, statement,
       JSON.stringify(req.body.evidenceFor ?? []),
-      JSON.stringify(req.body.evidenceAgainst ?? []), confidenceBasis]
+      JSON.stringify(req.body.evidenceAgainst ?? []), confidenceBasis, actor.subject]
   );
-  res.json({ id, statement, confidenceBasis, status: "proposed" });
+  res.json({ id, statement, confidenceBasis, status: "proposed", createdBy: actor.subject });
 });
 
 app.post("/api/investigations/:id/evidence", requireAuthenticated, async (req, res) => {
@@ -1012,6 +1046,7 @@ app.post("/api/investigations/:id/evidence", requireAuthenticated, async (req, r
     return;
   }
   if (!(await ensureWorldWriteAccess(req as AuthenticatedRequest, res, investigation.rows[0].world_id))) return;
+  const actor = (req as AuthenticatedRequest).principal!;
   const summary = String(req.body.summary ?? "").trim();
   const source = String(req.body.source ?? "").trim();
   if (summary.length < 3 || source.length < 3) {
@@ -1021,13 +1056,13 @@ app.post("/api/investigations/:id/evidence", requireAuthenticated, async (req, r
   const id = crypto.randomUUID();
   await pool.query(
     `INSERT INTO evidence
-     (id,investigation_id,kind,source,observation_refs,summary,quality)
-     VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7)`,
+     (id,investigation_id,kind,source,observation_refs,summary,quality,created_by)
+     VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,$8)`,
     [id, req.params.id, String(req.body.kind ?? "observation"), source,
       JSON.stringify(req.body.observationRefs ?? []), summary,
-      String(req.body.quality ?? "partial")]
+      String(req.body.quality ?? "partial"), actor.subject]
   );
-  res.json({ id, summary, source });
+  res.json({ id, summary, source, createdBy: actor.subject });
 });
 
 app.post("/api/investigations/:id/publish", requireAuthenticated, async (req, res) => {
@@ -1040,6 +1075,12 @@ app.post("/api/investigations/:id/publish", requireAuthenticated, async (req, re
     return;
   }
   if (!(await ensureWorldWriteAccess(req as AuthenticatedRequest, res, investigation.rows[0].world_id))) return;
+  const actor = (req as AuthenticatedRequest).principal!;
+  // Agents cannot publish conclusions — human approval required.
+  if (actor.roleHint === "agent" || (await worldRoleForPrincipal(actor, investigation.rows[0].world_id)) === "agent") {
+    res.status(403).json({ error: "agent_cannot_publish" });
+    return;
+  }
   const conclusion = String(req.body.conclusion ?? "").trim();
   if (conclusion.length < 3) {
     res.status(400).json({ error: "invalid_conclusion" });
@@ -1076,6 +1117,14 @@ app.get("/api/investigations/:id", requireAuthenticated, async (req, res) => {
 app.post("/api/worlds/:worldId/attestations", requireAuthenticated, async (req, res) => {
   const worldId = String(req.params.worldId);
   if (!(await ensureWorldWriteAccess(req as AuthenticatedRequest, res, worldId))) return;
+  const actor = (req as AuthenticatedRequest).principal!;
+  // Agent-specific rate limit: 3 attestation preparations per agent per minute.
+  const actorRole = await worldRoleForPrincipal(actor, worldId);
+  if (actorRole === "agent" && !allowAgentAttestation(actor.subject)) {
+    res.set("Retry-After", "60");
+    res.status(429).json({ error: "rate_limited" });
+    return;
+  }
   const investigationId = typeof req.body.investigationId === "string"
     ? req.body.investigationId : null;
   let investigation: Record<string, unknown> | null = null;
@@ -1125,6 +1174,12 @@ app.post("/api/attestations/:id/register", requireAuthenticated, async (req, res
     return;
   }
   if (!(await ensureWorldWriteAccess(req as AuthenticatedRequest, res, attestation.rows[0].world_id))) return;
+  const actor = (req as AuthenticatedRequest).principal!;
+  // Agents cannot register attestations — human wallet sign required.
+  if ((await worldRoleForPrincipal(actor, attestation.rows[0].world_id)) === "agent") {
+    res.status(403).json({ error: "agent_cannot_register" });
+    return;
+  }
   const signer = String(req.body.signer ?? "").trim();
   const signature = String(req.body.signature ?? "").trim();
   if (!looksLikeWalletAddress(signer) || !looksLikeTransactionSignature(signature)) {
@@ -1203,6 +1258,12 @@ app.post("/api/attestations/:id/confirm", requireAuthenticated, async (req, res)
     return;
   }
   if (!(await ensureWorldWriteAccess(req as AuthenticatedRequest, res, found.rows[0].world_id))) return;
+  const actor = (req as AuthenticatedRequest).principal!;
+  // Agents cannot confirm attestations — human verification required.
+  if ((await worldRoleForPrincipal(actor, found.rows[0].world_id)) === "agent") {
+    res.status(403).json({ error: "agent_cannot_confirm" });
+    return;
+  }
   const row = found.rows[0] as StoredAttestation & { status: string };
   if (!row.transaction_signature) {
     res.status(409).json({ error: "attestation_not_submitted" });

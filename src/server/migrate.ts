@@ -172,6 +172,15 @@ async function migrate() {
   );
   `);
 
+  // Add created_by columns for agent audit trail (agent capability).
+  // These columns record which subject (human or agent) created each record.
+  await pool.query(`ALTER TABLE investigations ADD COLUMN IF NOT EXISTS created_by text;`);
+  await pool.query(`ALTER TABLE hypotheses ADD COLUMN IF NOT EXISTS created_by text;`);
+  await pool.query(`ALTER TABLE evidence ADD COLUMN IF NOT EXISTS created_by text;`);
+  await pool.query(`ALTER TABLE snapshots ADD COLUMN IF NOT EXISTS created_by text;`);
+  await pool.query(`ALTER TABLE branches ADD COLUMN IF NOT EXISTS created_by text;`);
+  await pool.query(`ALTER TABLE experiment_runs ADD COLUMN IF NOT EXISTS created_by text;`);
+
   await pool.query(`
   INSERT INTO worlds (id, name, scope, owner_id)
   VALUES ('solana-main', 'Solana Market World', 'solana', 'local-user')
