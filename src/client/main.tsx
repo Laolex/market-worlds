@@ -74,6 +74,16 @@ type HourlyVolumePoint = { timestamp: number; volume: number };
 type ChartPoint = HourlyVolumePoint & { x: number; y: number };
 type WorldRole = "owner" | "editor" | "experimenter" | "viewer" | "agent";
 
+type ResearchAction =
+  | "investigation"
+  | "evidence"
+  | "experiment"
+  | "hypothesis"
+  | "publish"
+  | "attestation"
+  | "signing"
+  | "confirming";
+
 type InvestigationRecord = {
   id: string;
   worldId: string;
