@@ -82,6 +82,8 @@ test("checksums follow content, and ignore CRLF versus LF", () => {
 const databaseUrl = process.env.MW_TEST_DATABASE_URL;
 const skip = databaseUrl ? false : "MW_TEST_DATABASE_URL is not set";
 
+const loadBaselineMigrations = () => loadMigrations().slice(0, 1);
+
 function scopedUrl(schema: string): string {
   const url = new URL(databaseUrl!);
   // The timeout turns a lock that is never released into a failing test instead of a hung run.
@@ -126,7 +128,7 @@ const EXPECTED_BASELINE_TABLES = [
 test("a fresh database gets the baseline schema and a migration record", { skip }, async () => {
   await withSchema(async ({ connect }) => {
     const client = await connect();
-    const migrations = loadMigrations();
+    const migrations = loadBaselineMigrations();
     const result = await runMigrations(client, migrations);
     assert.deepEqual(result.applied, ["0001_baseline"]);
     assert.deepEqual(await tablesOf(client), EXPECTED_BASELINE_TABLES);
@@ -138,7 +140,7 @@ test("a fresh database gets the baseline schema and a migration record", { skip 
 test("running again applies nothing and changes nothing", { skip }, async () => {
   await withSchema(async ({ connect }) => {
     const client = await connect();
-    const migrations = loadMigrations();
+    const migrations = loadBaselineMigrations();
     await runMigrations(client, migrations);
     const first = (await client.query("SELECT applied_at FROM schema_migrations")).rows[0].applied_at;
     const again = await runMigrations(client, migrations);
@@ -151,7 +153,7 @@ test("running again applies nothing and changes nothing", { skip }, async () => 
 test("a database that already has the old schema adopts the baseline and keeps its data", { skip }, async () => {
   await withSchema(async ({ connect }) => {
     const client = await connect();
-    const migrations = loadMigrations();
+    const migrations = loadBaselineMigrations();
     // The state of every existing deployment: tables created by the old migrate.ts, no schema_migrations.
     await client.query(migrations[0]!.sql);
     await client.query("INSERT INTO worlds (id,name,scope,owner_id) VALUES ('keep','Keep','solana','o')");
@@ -197,7 +199,7 @@ test("a database ahead of the code is refused", { skip }, async () => {
     const client = await connect();
     const migrations = loadMigrations();
     await runMigrations(client, migrations);
-    await client.query("INSERT INTO schema_migrations (version,name,checksum) VALUES (2,'from_newer_code','x')");
+    await client.query("INSERT INTO schema_migrations (version,name,checksum) VALUES (3,'from_newer_code','x')");
     await assert.rejects(runMigrations(client, migrations), (error: MigrationError) => error.code === "database_ahead_of_code");
   });
 });
@@ -207,7 +209,7 @@ test("non-contiguous applied versions are refused", { skip }, async () => {
     const client = await connect();
     await client.query("CREATE TABLE schema_migrations (version integer PRIMARY KEY, name text NOT NULL, checksum text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())");
     await client.query("INSERT INTO schema_migrations (version,name,checksum) VALUES (2,'b','x')");
-    await assert.rejects(runMigrations(client, loadMigrations()), (error: MigrationError) => error.code === "applied_not_contiguous");
+    await assert.rejects(runMigrations(client, loadBaselineMigrations()), (error: MigrationError) => error.code === "applied_not_contiguous");
   });
 });
 
@@ -413,7 +415,7 @@ test("adoption: compatible existing databases are verified and recorded, and not
   for (const scenario of cases) {
     await withSchema(async ({ connect }) => {
       const client = await connect();
-      const migrations = loadMigrations();
+      const migrations = loadBaselineMigrations();
       await client.query(migrations[0]!.sql);
       await client.query("INSERT INTO worlds (id,name,scope,owner_id) VALUES ('keep','Keep','solana','o')");
       if (scenario.setup) await client.query(scenario.setup);
@@ -457,7 +459,7 @@ test("adoption: every drift is refused, nothing is recorded, and the baseline's 
   for (const drift of DRIFTS) {
     await withSchema(async ({ connect }) => {
       const client = await connect();
-      const migrations = loadMigrations();
+      const migrations = loadBaselineMigrations();
       await client.query(migrations[0]!.sql);
       await client.query("INSERT INTO worlds (id,name,scope,owner_id) VALUES ('keep','Keep','solana','o')");
       // world_events is missing, so the baseline WOULD create it. If the refusal did not roll back, it would survive.
@@ -488,7 +490,7 @@ test("adoption: every drift is refused, nothing is recorded, and the baseline's 
 test("adoption: after the operator repairs the drift, the same database is adopted", { skip }, async () => {
   await withSchema(async ({ connect }) => {
     const client = await connect();
-    const migrations = loadMigrations();
+    const migrations = loadBaselineMigrations();
     await client.query(migrations[0]!.sql);
     await client.query("ALTER TABLE worlds DROP COLUMN head_sequence");
     assert.equal((await errorOf(runMigrations(client, migrations)))?.code, "schema_incompatible");
@@ -515,7 +517,7 @@ test("verification fails closed when the migration role cannot create a scratch 
       await admin.query(`GRANT ALL ON SCHEMA ${schema} TO ${role}`);
       const client = await connect();
       await client.query(`SET ROLE ${role}`);
-      const error = await errorOf(runMigrations(client, loadMigrations()));
+      const error = await errorOf(runMigrations(client, loadBaselineMigrations()));
       assert.ok(error instanceof MigrationError);
       assert.equal(error.code, "verification_unavailable");
       assert.match(error.message, /CREATE privilege on the database/);
@@ -543,7 +545,7 @@ test("only the baseline is verified: later migrations are not replayed", { skip 
 test("verification can be switched off only by an explicit option, and then drift is accepted", { skip }, async () => {
   await withSchema(async ({ connect }) => {
     const client = await connect();
-    const migrations = loadMigrations();
+    const migrations = loadBaselineMigrations();
     await client.query(migrations[0]!.sql);
     await client.query("ALTER TABLE worlds DROP COLUMN head_sequence");
     assert.equal((await errorOf(runMigrations(client, migrations)))?.code, "schema_incompatible", "default: verified");
@@ -561,7 +563,7 @@ test("lock acquisition is bounded: a held lock ends in lock_timeout, changes not
     await holder.query("SELECT pg_advisory_lock($1,$2)", [...MIGRATION_LOCK_KEY]);
     const client = await connect();
     const started = Date.now();
-    const error = await errorOf(runMigrations(client, loadMigrations(), { lockTimeoutMs: 400 }));
+    const error = await errorOf(runMigrations(client, loadBaselineMigrations(), { lockTimeoutMs: 400 }));
     const waited = Date.now() - started;
     assert.ok(error instanceof MigrationError);
     assert.equal(error.code, "lock_timeout");
@@ -570,11 +572,11 @@ test("lock acquisition is bounded: a held lock ends in lock_timeout, changes not
     assert.deepEqual(await tablesOf(client), [], "nothing was created, not even the ledger");
     assert.equal((await client.query("SELECT 1 AS ok")).rows[0].ok, 1);
 
-    const immediate = await errorOf(runMigrations(client, loadMigrations(), { lockTimeoutMs: 0 }));
+    const immediate = await errorOf(runMigrations(client, loadBaselineMigrations(), { lockTimeoutMs: 0 }));
     assert.equal(immediate?.code, "lock_timeout", "a zero timeout tries once");
 
     await holder.query("SELECT pg_advisory_unlock($1,$2)", [...MIGRATION_LOCK_KEY]);
-    const result = await runMigrations(client, loadMigrations(), { lockTimeoutMs: 20_000 });
+    const result = await runMigrations(client, loadBaselineMigrations(), { lockTimeoutMs: 20_000 });
     assert.deepEqual(result.applied, ["0001_baseline"], "works as soon as the lock is free");
   });
 });
@@ -583,7 +585,7 @@ test("an unlock failure after a successful run is reported as such, not as succe
   await withSchema(async ({ connect }) => {
     const client = await connect();
     failUnlock(client);
-    const migrations = loadMigrations();
+    const migrations = loadBaselineMigrations();
     const error = await errorOf(runMigrations(client, migrations));
     assert.ok(error instanceof MigrationError, "must not resolve as success");
     assert.equal(error.code, "lock_release_failed");
@@ -639,7 +641,7 @@ test("the pool wrapper returns a safe connection and destroys an unsafe one", { 
     const pool = new pg.Pool({ connectionString: scopedUrl(schema), max: 2 });
     pool.on("error", () => undefined);
     try {
-      const migrations = loadMigrations();
+      const migrations = loadBaselineMigrations();
       const ok = await runMigrationsOnPool(pool, migrations);
       assert.deepEqual(ok.applied, ["0001_baseline"]);
       assert.equal(pool.totalCount, 1);
@@ -733,7 +735,7 @@ test("a connection lost while waiting for the lock is a classified, unsafe failu
     const runner = await connect();
     const pid = (await runner.query("SELECT pg_backend_pid() AS pid")).rows[0].pid as number;
     const error = await lostWhileWaiting(connect, async (kill) => {
-      const running = errorOf(runMigrations(runner, loadMigrations(), { lockTimeoutMs: 20_000 }));
+      const running = errorOf(runMigrations(runner, loadBaselineMigrations(), { lockTimeoutMs: 20_000 }));
       await kill();
       return running;
     }, () => pid) as MigrationError | null;
@@ -757,7 +759,7 @@ test("a connection lost while waiting for the lock does not crash the process, a
     };
     try {
       const error = await lostWhileWaiting(connect, async (kill) => {
-        const running = errorOf(runMigrationsOnPool(pool, loadMigrations(), { lockTimeoutMs: 20_000 }));
+        const running = errorOf(runMigrationsOnPool(pool, loadBaselineMigrations(), { lockTimeoutMs: 20_000 }));
         await kill();
         return running;
       }, () => pid) as MigrationError | null;
@@ -813,7 +815,7 @@ test("compare: collation and sequence options are compared; a sequence's current
 test("unmanaged operational configuration is accepted, exactly as documented", { skip }, async () => {
   await withSchema(async ({ connect }) => {
     const client = await connect();
-    const migrations = loadMigrations();
+    const migrations = loadBaselineMigrations();
     await client.query(migrations[0]!.sql);
     await client.query("COMMENT ON TABLE worlds IS 'operational note'");
     await client.query("ALTER TABLE worlds SET (fillfactor = 70)");
@@ -863,7 +865,7 @@ test("ledger: every malformed or shadowed ledger is refused before anything is r
       const rowCount = async () => (await client.query("SELECT count(*)::int AS n FROM schema_migrations")).rows[0].n as number;
       const rowsBefore = ledger.name.includes("view") || ledger.name.includes("partitioned") ? null : await rowCount();
 
-      const error = await errorOf(runMigrations(client, loadMigrations()));
+      const error = await errorOf(runMigrations(client, loadBaselineMigrations()));
       assert.ok(error instanceof MigrationError, `${ledger.name}: expected MigrationError, got ${String(error)}`);
       assert.equal(error.code, "ledger_incompatible", `${ledger.name}: ${error.message}`);
       const problems = error.details as Array<{ code: string; table: string; detail: string }>;
@@ -883,14 +885,14 @@ test("ledger: validation comes before reading, so a bad ledger is reported as su
     const client = await connect();
     // Without validation the row below would be read and reported as checksum_mismatch.
     await client.query("CREATE TABLE schema_migrations (version integer NOT NULL, name text NOT NULL, checksum text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now()); INSERT INTO schema_migrations (version,name,checksum) VALUES (1,'baseline','not-the-real-checksum')");
-    assert.equal((await errorOf(runMigrations(client, loadMigrations())))?.code, "ledger_incompatible");
+    assert.equal((await errorOf(runMigrations(client, loadBaselineMigrations())))?.code, "ledger_incompatible");
   });
 });
 
 test("ledger: a ledger that was fine and is altered later is caught at the next run, even with nothing pending", { skip }, async () => {
   await withSchema(async ({ connect }) => {
     const client = await connect();
-    const migrations = loadMigrations();
+    const migrations = loadBaselineMigrations();
     assert.deepEqual((await runMigrations(client, migrations)).applied, ["0001_baseline"]);
     assert.deepEqual((await runMigrations(client, migrations)).applied, [], "healthy ledger, nothing pending");
     await client.query(`${NOOP_FUNCTION}; CREATE TRIGGER ev_t BEFORE UPDATE ON schema_migrations FOR EACH ROW EXECUTE FUNCTION ev_noop()`);
@@ -903,7 +905,7 @@ test("ledger: an equivalent ledger created some other way is accepted, and extra
   await withSchema(async ({ connect }) => {
     const client = await connect();
     await client.query("CREATE TABLE schema_migrations (version integer, name text NOT NULL, checksum text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now(), note text, CONSTRAINT my_own_name PRIMARY KEY (version))");
-    const result = await runMigrations(client, loadMigrations());
+    const result = await runMigrations(client, loadBaselineMigrations());
     assert.deepEqual(result.applied, ["0001_baseline"], "constraint name and an extra nullable column do not matter");
     assert.equal((await client.query("SELECT count(*)::int AS n FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='schema_migrations' AND column_name='note'")).rows[0].n, 1, "the extra column is not removed");
   });
@@ -913,7 +915,7 @@ test("ledger: an equivalent ledger created some other way is accepted, and extra
 // A1.1.3: migration containment and inheritance
 // ===========================================================================
 
-const BASELINE_SQL = loadMigrations()[0]!.sql;
+const BASELINE_SQL = loadBaselineMigrations()[0]!.sql;
 const lintCodes = (sql: string) => [...new Set(lintMigrationSql(sql).map((problem) => problem.code))].sort();
 
 // ---------------------------------------------------------------------------
@@ -1185,7 +1187,7 @@ test("C1.2 changing search_path to another schema and restoring it is refused, e
       const sneaky = `SET LOCAL search_path = ${outside};\n${BASELINE_SQL}\nSET LOCAL search_path = ${schema};\n`;
 
       // Control: the unwrapped baseline is refused for this drift.
-      const plain = await errorOf(runMigrations(client, loadMigrations()));
+      const plain = await errorOf(runMigrations(client, loadBaselineMigrations()));
       assert.equal(plain?.code, "schema_incompatible", "control: the plain baseline is refused");
 
       const lexical = await errorOf(runMigrationsStrict(client, loadMigrations(dirWith({ "0001_baseline.sql": sneaky }))));
@@ -1357,7 +1359,7 @@ test("C1.5 an unexpected object or change in the target that the replay does not
 
     // Negative control: the same kinds of extras, but already present before the run, are tolerated (they are not the migration's doing).
     await client.query("CREATE TABLE legacy_notes (id int); ALTER TABLE users ADD COLUMN email text; CREATE INDEX users_email_idx ON users (email)");
-    const accepted = await runMigrations(client, loadMigrations());
+    const accepted = await runMigrations(client, loadBaselineMigrations());
     assert.deepEqual(accepted.applied, ["0001_baseline"]);
     assert.ok((await tablesOf(client)).includes("legacy_notes"), "pre-existing objects are left alone");
   });
@@ -1381,8 +1383,8 @@ test("C1.7 the shipped baseline still works under every default: fresh, repeated
   await withSchema(async ({ connect }) => {
     const fresh = await connect();
     const scratchBefore = await scratchSchemas(fresh);
-    assert.deepEqual((await runMigrationsStrict(fresh, loadMigrations())).applied, ["0001_baseline"], "fresh database, default lexical + containment + verification");
-    assert.deepEqual((await runMigrationsStrict(fresh, loadMigrations())).applied, [], "second run applies nothing");
+    assert.deepEqual((await runMigrationsStrict(fresh, loadBaselineMigrations())).applied, ["0001_baseline"], "fresh database, default lexical + containment + verification");
+    assert.deepEqual((await runMigrationsStrict(fresh, loadBaselineMigrations())).applied, [], "second run applies nothing");
     assert.equal(await scratchSchemas(fresh), scratchBefore, "no scratch schema left behind");
     assert.equal((await tablesOf(fresh)).filter((t) => t !== "schema_migrations").length, 14, "the 14 baseline tables");
   });
@@ -1390,7 +1392,7 @@ test("C1.7 the shipped baseline still works under every default: fresh, repeated
     const existing = await connect();
     await existing.query(BASELINE_SQL);
     await existing.query("INSERT INTO worlds (id,name,scope,owner_id) VALUES ('keep','Keep','solana','o')");
-    assert.deepEqual((await runMigrationsStrict(existing, loadMigrations())).applied, ["0001_baseline"], "existing compatible schema, all defaults");
+    assert.deepEqual((await runMigrationsStrict(existing, loadBaselineMigrations())).applied, ["0001_baseline"], "existing compatible schema, all defaults");
     assert.equal((await existing.query("SELECT count(*)::int AS n FROM worlds WHERE id='keep'")).rows[0].n, 1);
   });
 });
@@ -1417,7 +1419,7 @@ test("C2.1-C2.3 inheritance involving a baseline table is refused in either dire
         await client.query("INSERT INTO worlds (id,name,scope,owner_id) VALUES ('keep','Keep','solana','o')");
         await client.query(typeof scenario.setup === "function" ? scenario.setup(outside) : scenario.setup);
         const state = await snapshotState(client);
-        const error = await errorOf(runMigrations(client, loadMigrations()));
+        const error = await errorOf(runMigrations(client, loadBaselineMigrations()));
         await assertRefusedCleanly(client, error, { code: "schema_incompatible", ...state, label: `${scenario.id} ${scenario.name}` });
         const problems = problemsOf(error);
         assert.ok(problems.some((p) => p.code === "unexpected_inheritance" && scenario.mention.test(p.detail)), `${scenario.id}: expected ${scenario.mention}\n${detailsText(error)}`);
@@ -1434,7 +1436,7 @@ test("C2.1b the strict defaults refuse it too (lexical layer on)", { skip }, asy
     const client = await connect();
     await client.query(BASELINE_SQL);
     await client.query("CREATE TABLE ev_child () INHERITS (worlds)");
-    const error = await errorOf(runMigrationsStrict(client, loadMigrations()));
+    const error = await errorOf(runMigrationsStrict(client, loadBaselineMigrations()));
     assert.equal(error?.code, "schema_incompatible");
     assert.deepEqual(await ledgerVersions(client), []);
   });
@@ -1447,7 +1449,7 @@ test("C2.4 negative control: a valid existing schema with no inheritance is acce
     await client.query("INSERT INTO worlds (id,name,scope,owner_id) VALUES ('keep','Keep','solana','o')");
     // Unrelated tables that inherit from EACH OTHER do not involve a baseline table.
     await client.query("CREATE TABLE ev_unrelated_parent (a int); CREATE TABLE ev_unrelated_child () INHERITS (ev_unrelated_parent)");
-    const result = await runMigrationsStrict(client, loadMigrations());
+    const result = await runMigrationsStrict(client, loadBaselineMigrations());
     assert.deepEqual(result.applied, ["0001_baseline"]);
     assert.deepEqual(await ledgerVersions(client), [1]);
     assert.equal((await client.query("SELECT count(*)::int AS n FROM worlds WHERE id='keep'")).rows[0].n, 1);
@@ -1463,7 +1465,7 @@ test("C2.5 partitioning of a baseline table is reported as partitioning, separat
     await a.query("DROP TABLE evidence");
     await a.query("CREATE TABLE evidence (id text, investigation_id text NOT NULL REFERENCES investigations(id) ON DELETE CASCADE, kind text NOT NULL, source text NOT NULL, observation_refs jsonb NOT NULL DEFAULT '[]'::jsonb, summary text NOT NULL, quality text NOT NULL, created_at timestamptz NOT NULL DEFAULT now()) PARTITION BY HASH (id)");
     const state = await snapshotState(a);
-    const errorA = await errorOf(runMigrations(a, loadMigrations()));
+    const errorA = await errorOf(runMigrations(a, loadBaselineMigrations()));
     await assertRefusedCleanly(a, errorA, { code: "schema_incompatible", ...state, label: "partitioned baseline table" });
     const pa = problemsOf(errorA);
     assert.ok(pa.some((p) => p.code === "partitioning_mismatch" && /partitioned, expected an ordinary table/.test(p.detail)), detailsText(errorA));
@@ -1476,7 +1478,7 @@ test("C2.5 partitioning of a baseline table is reported as partitioning, separat
     await b.query("CREATE TABLE ev_pp (world_id text NOT NULL, sequence bigint NOT NULL, type text NOT NULL, actor_id text, payload jsonb NOT NULL DEFAULT '{}'::jsonb, created_at timestamptz NOT NULL DEFAULT now()) PARTITION BY LIST (world_id)");
     await b.query("ALTER TABLE ev_pp ATTACH PARTITION world_events FOR VALUES IN ('w1')");
     const state = await snapshotState(b);
-    const errorB = await errorOf(runMigrations(b, loadMigrations()));
+    const errorB = await errorOf(runMigrations(b, loadBaselineMigrations()));
     await assertRefusedCleanly(b, errorB, { code: "schema_incompatible", ...state, label: "baseline table attached as a partition" });
     const pb = problemsOf(errorB);
     assert.ok(pb.some((p) => p.code === "partitioning_mismatch" && /world_events/.test(p.table ?? "") && /is a partition/.test(p.detail)), detailsText(errorB));
