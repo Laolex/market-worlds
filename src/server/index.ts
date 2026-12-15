@@ -39,6 +39,7 @@ import {
 } from "./collaboration-security.ts";
 import { createWorldAccessGuards } from "./world-access.ts";
 import { poolAddressValid, registerInvestigationRoutes } from "./investigation-routes.ts";
+import { createResearchReadRepository } from "./research-read-service.ts";
 import {
   canonicalJson,
   extractMemoDigest,
@@ -67,6 +68,7 @@ app.use(express.json({ limit: "64kb" }));
 const pool = new pg.Pool({
   connectionString: process.env.DATABASE_URL
 });
+const researchReads = createResearchReadRepository(pool);
 
 const rooms = new Map<string, Y.Doc>();
 const roomLoads = new Map<string, Promise<Y.Doc>>();
@@ -608,60 +610,23 @@ app.get("/api/branches/:branchId/compare", requireAuthenticated, async (req, res
 app.get("/api/worlds/:worldId/investigations", requireAuthenticated, async (req, res) => {
   const worldId = String(req.params.worldId);
   if (!(await ensureWorldReadAccess(req as AuthenticatedRequest, res, worldId))) return;
-  const result = await pool.query(
-    `SELECT i.id, i.world_id AS "worldId", i.pool_address AS "poolAddress",
-            i.question, i.status, i.conclusion, i.version,
-            i.published_at AS "publishedAt", i.created_at AS "createdAt",
-       COALESCE((
-         SELECT json_agg(json_build_object(
-           'id',h.id,'statement',h.statement,'confidenceBasis',h.confidence_basis,
-           'status',h.status,'createdAt',h.created_at
-         ) ORDER BY h.created_at DESC)
-         FROM hypotheses h WHERE h.investigation_id=i.id
-       ), '[]'::json) AS hypotheses,
-       COALESCE((
-         SELECT json_agg(json_build_object(
-           'id',e.id,'kind',e.kind,'source',e.source,
-           'observationRefs',e.observation_refs,'summary',e.summary,
-           'quality',e.quality,'createdAt',e.created_at
-         ) ORDER BY e.created_at DESC)
-         FROM evidence e WHERE e.investigation_id=i.id
-       ), '[]'::json) AS evidence,
-       (
-         SELECT json_build_object(
-           'id',a.id,'network',a.network,'manifestHash',a.manifest_hash,
-           'memo',a.memo,'signer',a.signer,
-           'transactionSignature',a.transaction_signature,'status',a.status,
-           'createdAt',a.created_at,'manifest',a.canonical_manifest
-         )
-         FROM attestations a
-         WHERE a.investigation_id=i.id
-         ORDER BY a.created_at DESC
-         LIMIT 1
-       ) AS attestation
-     FROM investigations i
-     WHERE i.world_id=$1
-     ORDER BY i.created_at DESC
-     LIMIT 200`,
-    [worldId]
-  );
-  res.json({ data: result.rows });
+  const investigations = await researchReads.listWorldInvestigations(worldId);
+  res.json({ data: investigations });
 });
 
 app.get("/api/investigations/:id", requireAuthenticated, async (req, res) => {
-  const investigation = await pool.query(
-    "SELECT * FROM investigations WHERE id=$1", [req.params.id]);
-  if (investigation.rowCount !== 1) {
+  const investigationId = String(req.params.id);
+  const investigation = await researchReads.findInvestigationById(investigationId);
+  if (!investigation) {
     res.status(404).json({ error: "investigation_not_found" });
     return;
   }
-  if (!(await ensureWorldReadAccess(req as AuthenticatedRequest, res, investigation.rows[0].world_id))) return;
+  if (!(await ensureWorldReadAccess(req as AuthenticatedRequest, res, investigation.world_id))) return;
   const [hypotheses, evidence] = await Promise.all([
-    pool.query("SELECT * FROM hypotheses WHERE investigation_id=$1", [req.params.id]),
-    pool.query("SELECT * FROM evidence WHERE investigation_id=$1", [req.params.id])
+    researchReads.listHypotheses(investigationId),
+    researchReads.listEvidence(investigationId)
   ]);
-  res.json({ investigation: investigation.rows[0],
-    hypotheses: hypotheses.rows, evidence: evidence.rows });
+  res.json({ investigation, hypotheses, evidence });
 });
 
 app.post("/api/worlds/:worldId/attestations", requireAuthenticated, async (req, res) => {

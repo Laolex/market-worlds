@@ -650,3 +650,108 @@ test("live signal, snapshot, and experiment API characterization", { skip }, asy
   await t.test("snapshot rollback on malformed persisted timestamps", characterizeSnapshotFailure);
   await t.test("experiment runs, request bounds, and branch assumptions", characterizeExperimentApi);
 });
+
+test("investigation GET routes preserve their response contract", { skip }, async () => {
+  const investigationId = crypto.randomUUID();
+  const hypothesisId = crypto.randomUUID();
+  const evidenceId = crypto.randomUUID();
+  const attestationId = crypto.randomUUID();
+  const poolAddress = "A".repeat(40);
+  const manifest = { schemaVersion: "test", investigationId };
+
+  await database!.query(
+    `INSERT INTO investigations (id,world_id,pool_address,question)
+     VALUES ($1,$2,$3,$4)`,
+    [investigationId, WORLD, poolAddress, "Why did volume rise?"]
+  );
+  await database!.query(
+    `INSERT INTO hypotheses
+     (id,investigation_id,statement,evidence_for,evidence_against,confidence_basis)
+     VALUES ($1,$2,$3,$4::jsonb,$5::jsonb,$6)`,
+    [
+      hypothesisId,
+      investigationId,
+      "A large buyer drove activity",
+      JSON.stringify(["observation-1"]),
+      JSON.stringify([]),
+      "volume relative to baseline"
+    ]
+  );
+  await database!.query(
+    `INSERT INTO evidence (id,investigation_id,kind,source,observation_refs,summary,quality)
+     VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7)`,
+    [
+      evidenceId,
+      investigationId,
+      "observation",
+      "local-test",
+      JSON.stringify(["observation-1"]),
+      "Volume exceeded its baseline",
+      "complete"
+    ]
+  );
+  await database!.query(
+    `INSERT INTO attestations
+     (id,world_id,investigation_id,manifest_hash,canonical_manifest,network,
+      signer,transaction_signature,status,memo)
+     VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,$8,$9,$10)`,
+    [
+      attestationId,
+      WORLD,
+      investigationId,
+      "a".repeat(64),
+      JSON.stringify(manifest),
+      "devnet",
+      "test-signer",
+      null,
+      "prepared",
+      "test memo"
+    ]
+  );
+
+  const list = await api("GET", `/api/worlds/${WORLD}/investigations`, VIEWER);
+  assert.equal(list.status, 200);
+  assert.deepEqual(Object.keys(list.body), ["data"]);
+  assert.equal(list.body.data.length, 1);
+  const item = list.body.data[0];
+  assert.deepEqual(Object.keys(item).sort(), [
+    "attestation",
+    "conclusion",
+    "createdAt",
+    "evidence",
+    "hypotheses",
+    "id",
+    "poolAddress",
+    "publishedAt",
+    "question",
+    "status",
+    "version",
+    "worldId"
+  ]);
+  assert.equal(item.id, investigationId);
+  assert.equal(item.poolAddress, poolAddress);
+  assert.equal(item.status, "draft");
+  assert.equal(item.attestation.id, attestationId);
+  assert.equal(item.attestation.memo, "test memo");
+  assert.deepEqual(item.attestation.manifest, manifest);
+  assert.deepEqual(item.hypotheses.map((hypothesis: { id: string }) => hypothesis.id), [
+    hypothesisId
+  ]);
+  assert.deepEqual(item.evidence.map((record: { id: string }) => record.id), [evidenceId]);
+
+  const detail = await api("GET", `/api/investigations/${investigationId}`, VIEWER);
+  assert.equal(detail.status, 200);
+  assert.deepEqual(Object.keys(detail.body).sort(), ["evidence", "hypotheses", "investigation"]);
+  assert.equal(detail.body.investigation.id, investigationId);
+  assert.equal(detail.body.investigation.world_id, WORLD);
+  assert.deepEqual(detail.body.hypotheses[0].evidence_for, ["observation-1"]);
+  assert.deepEqual(detail.body.evidence[0].observation_refs, ["observation-1"]);
+
+  const unauthenticated = await api("GET", `/api/worlds/${WORLD}/investigations`);
+  assert.equal(unauthenticated.status, 401);
+  const missing = await api("GET", `/api/investigations/${crypto.randomUUID()}`, VIEWER);
+  assert.deepEqual(
+    { status: missing.status, body: missing.body },
+    { status: 404, body: { error: "investigation_not_found" } }
+  );
+});
