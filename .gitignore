@@ -4,3 +4,22 @@ dist/
 build/
 coverage/
 *.log
+
+# AWS CDK Blocks
+.cdk-blocks-sandbox
+cdk.out/
+.hosting/
+.cdk-blocks-sandbox/
+cdk-blocks/blocks.spec.json
+.cdk-blocks/local/
+.bb-data/
+
+# Secrets and key material — never commit
+.env.*
+*.pem
+*.key
+*.p12
+credentials
+.aws/
+!.env.example
+!credentials/

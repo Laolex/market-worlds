@@ -25,20 +25,34 @@ import {
   clusterApiUrl
 } from "@solana/web3.js";
 import { createMemoInstruction } from "@solana/spl-memo";
-import {
-  OIDC_KEYS,
-  claimCallback,
-  clearLoginAttempt,
-  clearEverything,
-  clearSession,
-  createLoginRequest,
-  idTokenNonceMatches,
-  logoutUrl,
-  sessionStatus,
-  storeTokens,
-  type OidcConfig
-} from "./oidc.ts";
 import "./styles.css";
+import { authApi, api } from "cdk-blocks";
+import { ApiError, isBlocksError } from "aws-cdk-blocks";
+import { submitAuthAction } from "aws-cdk-blocks/ui";
+
+const SESSION_ENDED_MESSAGE = "Your session has ended. Sign in again to continue.";
+/** Set by App while signed in; called when any API call answers 401 (the block ended the session). */
+let sessionEndedHandler: (() => void) | null = null;
+function noteApiFailure(err: unknown): void {
+  if (err instanceof ApiError && err.status === 401) sessionEndedHandler?.();
+}
+
+/** Browser-safe base64 helpers for binary Yjs updates. */
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(binary);
+}
+
+function base64ToBytes(value: string): Uint8Array {
+  const binary = atob(value);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
 
 declare global {
   var __marketWorldsRoot: Root | undefined;
@@ -92,11 +106,6 @@ type InvestigationRecord = {
   evidence: InvestigationEvidenceRecord[];
   attestation: AttestationRecord | null;
 };
-
-type NewInvestigationResponse = Pick<
-  InvestigationRecord,
-  "id" | "worldId" | "poolAddress" | "question" | "status"
->;
 
 type HypothesisRecord = {
   id: string;
@@ -173,12 +182,6 @@ type SnapshotResponse = {
   };
 };
 
-type BranchResponse = { branch: { id: string } };
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function attestationMatchesInvestigation(
   attestation: AttestationRecord,
   investigation: InvestigationRecord
@@ -199,23 +202,14 @@ function attestationMatchesInvestigation(
     matchesIds(manifest.evidence, investigation.evidence);
 }
 
-async function requestJson<T>(
-  url: string,
-  init: RequestInit,
-  action: string
-): Promise<T> {
-  const response = await fetch(url, init);
-  let payload: unknown;
+async function requestJson<T>(call: Promise<T>, action: string): Promise<T> {
   try {
-    payload = await response.json();
-  } catch {
-    throw new Error(`${action} returned an unreadable server response.`);
-  }
-  if (!isRecord(payload)) {
-    throw new Error(`${action} returned an invalid server response.`);
-  }
-  if (!response.ok) {
-    const code = typeof payload.error === "string" ? payload.error : "";
+    return await call;
+  } catch (err) {
+    noteApiFailure(err);
+    if (!(err instanceof ApiError)) throw err;
+    // The backend sends the old error code as the ApiError message.
+    const code = err.message;
     const knownErrors: Record<string, string> = {
       insufficient_snapshot_data: "Provider data is incomplete. Refresh the pool observation and try again.",
       provider_key_unavailable: "The market data provider is not configured on the server.",
@@ -225,9 +219,8 @@ async function requestJson<T>(
       invalid_hypothesis: "Provide both a hypothesis and its confidence basis.",
       invalid_conclusion: "Write a conclusion before publishing."
     };
-    throw new Error(knownErrors[code] ?? `${action} failed (HTTP ${response.status}).`);
+    throw new Error(knownErrors[code] ?? `${action} failed (HTTP ${err.status}).`);
   }
-  return payload as T;
 }
 
 function numericValue(value: unknown): number {
@@ -298,85 +291,6 @@ function formatHourLabel(timestamp: number): string {
   }).format(new Date(timestamp * 1000));
 }
 
-type CognitoConfig = OidcConfig;
-function cognitoConfig(): CognitoConfig | null {
-  const issuer = import.meta.env.VITE_COGNITO_ISSUER as string | undefined;
-  const domain = import.meta.env.VITE_COGNITO_DOMAIN as string | undefined;
-  const clientId = import.meta.env.VITE_COGNITO_CLIENT_ID as string | undefined;
-  const redirectUri = import.meta.env.VITE_COGNITO_REDIRECT_URI as string | undefined;
-  const logoutUri = import.meta.env.VITE_COGNITO_LOGOUT_URI as string | undefined;
-  if (!issuer || !domain || !clientId || !redirectUri || !logoutUri) return null;
-  return { issuer, domain: domain.replace(/\/$/, ""), clientId, redirectUri, logoutUri };
-}
-async function exchangeCognitoCode(
-  config: CognitoConfig,
-  code: string,
-  codeVerifier: string
-): Promise<Record<string, unknown>> {
-  const body = new URLSearchParams({
-    grant_type: "authorization_code",
-    client_id: config.clientId,
-    code,
-    redirect_uri: config.redirectUri,
-    code_verifier: codeVerifier
-  });
-  const response = await fetch(`${config.domain}/oauth2/token`, {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body
-  });
-  if (!response.ok) throw new Error("Cognito authorization code exchange failed");
-  return await response.json() as Record<string, unknown>;
-}
-/**
- * "rejected": Cognito refused the refresh token (expired, revoked, signed out
- * elsewhere), so the session is over. "unavailable": we could not tell (network
- * or server trouble), so the session is kept and the refresh is tried again.
- */
-type RefreshOutcome = "ok" | "rejected" | "unavailable";
-async function refreshCognitoSession(config: CognitoConfig): Promise<RefreshOutcome> {
-  const refreshToken = sessionStorage.getItem(OIDC_KEYS.refreshToken);
-  if (!refreshToken) return "rejected";
-  const body = new URLSearchParams({
-    grant_type: "refresh_token",
-    client_id: config.clientId,
-    refresh_token: refreshToken
-  });
-  let response: Response;
-  try {
-    response = await fetch(`${config.domain}/oauth2/token`, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body
-    });
-  } catch {
-    return "unavailable";
-  }
-  if (response.status >= 500 || response.status === 429) return "unavailable";
-  if (!response.ok) return "rejected";
-  try {
-    const payload = await response.json() as Record<string, unknown>;
-    return storeTokens(sessionStorage, payload, Date.now()) ? "ok" : "rejected";
-  } catch {
-    return "unavailable";
-  }
-}
-async function startCognitoLogin(config: CognitoConfig): Promise<void> {
-  location.assign(await createLoginRequest(sessionStorage, config));
-}
-function authHeaders(extra: Record<string, string> = {}): Record<string, string> {
-  const token = sessionStorage.getItem(OIDC_KEYS.accessToken);
-  if (token) return { ...extra, Authorization: `Bearer ${token}` };
-  if (import.meta.env.DEV) {
-    return {
-      ...extra,
-      "x-mw-dev-user": "dev-user",
-      "x-mw-dev-name": "Development User"
-    };
-  }
-  return extra;
-}
-
 function App() {
   const [pools, setPools] = useState<Pool[]>([]);
   const [selected, setSelected] = useState<Pool | null>(null);
@@ -407,13 +321,12 @@ function App() {
   const refreshInvestigations = useCallback(async () => {
     setInvestigationsLoading(true);
     try {
-      const payload = await requestJson<{ data: InvestigationRecord[] }>(
-        "/api/worlds/solana-main/investigations",
-        { headers: authHeaders() },
+      const payload = await requestJson(
+        api.listInvestigations("solana-main"),
         "Loading saved investigations"
       );
       const grouped: Record<string, InvestigationRecord[]> = {};
-      for (const investigation of payload.data) {
+      for (const investigation of payload.data as InvestigationRecord[]) {
         (grouped[investigation.poolAddress] ??= []).push(investigation);
       }
       setInvestigations(grouped);
@@ -511,82 +424,48 @@ function App() {
   }), [pools]);
 
   useEffect(() => {
-    const config = cognitoConfig();
-    if (!config) {
-      setAuthReady(true);
-      setAuthenticated(import.meta.env.DEV);
-      return;
-    }
-
     void (async () => {
       try {
-        // Claimed synchronously before any await, so a second run of this effect
-        // (StrictMode, or a quick reload) cannot race the first for the same code.
-        const callback = claimCallback(sessionStorage, location, (path) => history.replaceState({}, "", path));
-        if (callback.kind !== "none") {
-          try {
-            if (callback.kind === "error") throw new Error(callback.reason);
-            const payload = await exchangeCognitoCode(config, callback.code, callback.verifier);
-            if (!storeTokens(sessionStorage, payload, Date.now())) {
-              throw new Error("Cognito did not return a usable access token");
-            }
-            if (!idTokenNonceMatches(sessionStorage, payload.id_token)) {
-              clearSession(sessionStorage);
-              throw new Error("Invalid Cognito callback nonce");
-            }
-          } catch (callbackFailure) {
-            // Report it, but carry on: a bad or forged callback link must not end a
-            // session that is still valid. With no session, the checks below sign out.
-            setAuthError(callbackFailure instanceof Error ? callbackFailure.message : "Sign-in failed");
-          } finally {
-            clearLoginAttempt(sessionStorage);
-          }
+        const state = await authApi.getAuthState();
+        if (state.state === "signedIn") {
+          const session = await api.getSession();
+          setPrincipalName(session.principal?.displayName ?? "Authenticated user");
+          setAuthenticated(true);
+        } else {
+          setAuthenticated(false);
         }
-        if (sessionStatus(sessionStorage, Date.now()) !== "valid") {
-          const outcome = await refreshCognitoSession(config);
-          if (outcome === "rejected") clearSession(sessionStorage);
-          if (outcome !== "ok") throw new Error("Sign-in required");
-        }
-        const sessionResponse = await fetch("/api/auth/session", { headers: authHeaders() });
-        if (!sessionResponse.ok) throw new Error("Sign-in required");
-        const session = await sessionResponse.json() as {
-          principal?: { displayName?: string };
-        };
-        setPrincipalName(session.principal?.displayName ?? "Authenticated user");
-        setAuthenticated(true);
       } catch (e) {
         setAuthenticated(false);
-        const message = e instanceof Error ? e.message : "Sign-in required";
-        if (message !== "Sign-in required") setAuthError(message);
+        if (!isBlocksError(e, "NotAuthenticatedException")) {
+          setAuthError(e instanceof Error ? e.message : "Sign-in failed");
+        }
       } finally {
         setAuthReady(true);
       }
     })();
   }, []);
 
+  // The Auth block refreshes sessions server-side; a 401 from any API call means it has ended.
   useEffect(() => {
-    if (!authReady || !authenticated) return;
-    const config = cognitoConfig();
-    if (!config) return;
-    const timer = window.setInterval(() => {
-      if (sessionStatus(sessionStorage, Date.now()) === "valid") return;
-      void refreshCognitoSession(config).then((outcome) => {
-        if (outcome !== "rejected") return; // ok, or unavailable and retried on the next tick
-        // The session is over. Say so instead of leaving a signed-in screen whose requests all fail.
-        clearSession(sessionStorage);
-        setAuthenticated(false);
-        setAuthError("Your session has ended. Sign in again to continue.");
-      });
-    }, 60_000);
-    return () => window.clearInterval(timer);
+    if (!authReady || !authenticated) {
+      sessionEndedHandler = null;
+      return;
+    }
+    sessionEndedHandler = () => {
+      setAuthenticated(false);
+      setAuthError(SESSION_ENDED_MESSAGE);
+    };
+    return () => {
+      sessionEndedHandler = null;
+    };
   }, [authReady, authenticated]);
 
   useEffect(() => {
-    fetch("/api/worlds", { headers: authHeaders() })
-      .then((r) => r.ok ? r.json() : Promise.reject(new Error("World unavailable")))
-      .then(() => fetch("/api/market/pools", { headers: authHeaders() }))
-      .then((r) => r.ok ? r.json() : Promise.reject(new Error("Market data unavailable")))
-      .then((payload) => {
+    api.listWorlds()
+      .catch((e) => { noteApiFailure(e); return Promise.reject(new Error("World unavailable")); })
+      .then(() => api.getMarketPools()
+        .catch((e) => { noteApiFailure(e); return Promise.reject(new Error("Market data unavailable")); }))
+      .then((payload: { data?: Pool[] }) => {
         setPools(payload.data ?? []);
         setSelected(payload.data?.[0] ?? null);
         setMarketRetrievedAt(new Date().toISOString());
@@ -596,57 +475,92 @@ function App() {
 
   useEffect(() => {
     if (!authReady || !authenticated) return;
-    let ws: WebSocket | null = null;
+    const worldId = "solana-main";
     let cancelled = false;
-    let wsReady = false;
     let applyingRemote = false;
-    const pendingUpdates: ArrayBuffer[] = [];
+    let loaded = false;
+    let sub: { unsubscribe(): void } | null = null;
+    const pendingUpdates: string[] = [];
+    const applyRemote = (bytes: Uint8Array) => {
+      applyingRemote = true;
+      try {
+        Y.applyUpdate(doc, bytes);
+      } finally {
+        applyingRemote = false;
+      }
+    };
+    const submitUpdate = async (updateBase64: string) => {
+      try {
+        await api.submitDraftUpdate(worldId, updateBase64);
+      } catch (err) {
+        noteApiFailure(err);
+        if (cancelled) return;
+        setSyncState(err instanceof ApiError && err.status === 403 ? "authentication required" : "disconnected");
+      }
+    };
+    const loadState = async () => {
+      const { state } = await api.loadDraftState(worldId);
+      if (cancelled) return;
+      applyRemote(base64ToBytes(state));
+      loaded = true;
+      setSyncState("synchronized");
+      while (pendingUpdates.length && !cancelled) {
+        const pendingUpdate = pendingUpdates.shift();
+        if (!pendingUpdate) break;
+        await submitUpdate(pendingUpdate);
+      }
+    };
     void (async () => {
-      const ticketResponse = await fetch("/api/collaboration/solana-main/ticket", {
-        method: "POST",
-        headers: authHeaders({ "Content-Type": "application/json" })
-      });
-      if (!ticketResponse.ok) {
-        setSyncState("authentication required");
+      setSyncState("connecting");
+      let channel: Awaited<ReturnType<typeof api.getDraftChannel>>;
+      try {
+        channel = await api.getDraftChannel(worldId);
+      } catch (err) {
+        noteApiFailure(err);
+        if (cancelled) return;
+        const authFailure = err instanceof ApiError && [401, 403, 429].includes(err.status);
+        setSyncState(authFailure ? "authentication required" : "disconnected");
         return;
       }
-      const ticketPayload = await ticketResponse.json();
       if (cancelled) return;
-      const base =
-        `${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}/collaboration/solana-main`;
-      ws = new WebSocket(base);
-      ws.onopen = () => {
-        setSyncState("authenticating");
-        ws?.send(JSON.stringify({ type: "authenticate", ticket: ticketPayload.ticket }));
-      };
-      ws.onclose = () => {
-        wsReady = false;
-        setSyncState("disconnected");
-      };
-      ws.onmessage = (event) => {
-        event.data.arrayBuffer().then((buffer: ArrayBuffer) => {
+      setSyncState("authenticating");
+      // Subscribe before loading the state so no published update is missed.
+      const subscription = channel.subscribe({
+        onMessage: (msg) => {
           if (cancelled) return;
-          wsReady = true;
-          applyingRemote = true;
-          try {
-            Y.applyUpdate(doc, new Uint8Array(buffer));
-          } finally {
-            applyingRemote = false;
-          }
-          while (pendingUpdates.length && ws?.readyState === WebSocket.OPEN) {
-            const pendingUpdate = pendingUpdates.shift();
-            if (!pendingUpdate) break;
-            ws.send(pendingUpdate);
-          }
-          setSyncState("synchronized");
-        });
-      };
+          applyRemote(base64ToBytes(msg.update));
+        },
+        onDisconnect: (reason) => {
+          if (cancelled) return;
+          if (reason !== "client") setSyncState("disconnected");
+        },
+        onReconnect: () => {
+          if (cancelled) return;
+          void loadState().catch((err) => {
+            noteApiFailure(err);
+            if (!cancelled) setSyncState("disconnected");
+          });
+        },
+        refresh: async () => ({
+          ...(await api.getDraftChannel(worldId)).toJSON(),
+          __blocks: "realtime/channel" as const
+        })
+      });
+      sub = subscription;
+      try {
+        await subscription.established;
+        if (cancelled) return;
+        await loadState();
+      } catch (err) {
+        noteApiFailure(err);
+        if (!cancelled) setSyncState("disconnected");
+      }
     })();
     const sendUpdate = (update: Uint8Array) => {
       if (applyingRemote) return;
-      const copy = update.slice().buffer;
-      if (wsReady && ws?.readyState === WebSocket.OPEN) ws.send(copy);
-      else pendingUpdates.push(copy);
+      const encoded = bytesToBase64(update);
+      if (loaded) void submitUpdate(encoded);
+      else pendingUpdates.push(encoded);
     };
     doc.on("update", sendUpdate);
     sharedAnnotations.observe(() => {
@@ -655,7 +569,7 @@ function App() {
     return () => {
       cancelled = true;
       doc.off("update", sendUpdate);
-      ws?.close();
+      sub?.unsubscribe();
     };
   }, [doc, sharedAnnotations, authReady, authenticated]);
 
@@ -663,14 +577,10 @@ function App() {
     if (!selected) return;
     setSignal(null);
     setSignalError("");
-    fetch("/api/worlds/solana-main/signals/volume", {
-      method: "POST",
-      headers: authHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify({ poolAddress: selected.attributes.address })
-    })
-      .then((r) => r.ok ? r.json() : Promise.reject(new Error("Signal unavailable")))
+    api.getVolumeSignal("solana-main", selected.attributes.address)
+      .catch((e) => { noteApiFailure(e); return Promise.reject(new Error("Signal unavailable")); })
     .then((payload) => {
-      setSignal(payload);
+      setSignal(payload as Record<string, unknown>);
       setSignalError("");
     })
     .catch((e: unknown) => {
@@ -746,13 +656,8 @@ function App() {
       return;
     }
     await withResearchAction("investigation", async () => {
-      const created = await requestJson<NewInvestigationResponse>(
-        "/api/worlds/solana-main/investigations",
-        {
-          method: "POST",
-          headers: authHeaders({ "Content-Type": "application/json" }),
-          body: JSON.stringify({ poolAddress: pool.attributes.address, question })
-        },
+      const created = await requestJson(
+        api.createInvestigation("solana-main", pool.attributes.address, question),
         "Creating the investigation"
       );
       const record: InvestigationRecord = {
@@ -785,26 +690,16 @@ function App() {
     const pool = selected;
     const investigation = activeInvestigation;
     await withResearchAction("evidence", async () => {
-      const sync = await requestJson<{ sequence: number; payloadHash: string }>(
-        "/api/worlds/solana-main/observations/sync",
-        {
-          method: "POST",
-          headers: authHeaders({ "Content-Type": "application/json" }),
-          body: JSON.stringify({ poolAddress: investigation.poolAddress })
-        },
+      const sync = await requestJson(
+        api.syncObservation("solana-main", investigation.poolAddress),
         "Syncing the provider observation"
       );
       if (!sync.payloadHash || !Number.isFinite(sync.sequence)) {
         throw new Error("The provider observation did not include a valid sequence and hash.");
       }
 
-      const snapshot = await requestJson<SnapshotResponse>(
-        "/api/worlds/solana-main/snapshots",
-        {
-          method: "POST",
-          headers: authHeaders({ "Content-Type": "application/json" }),
-          body: JSON.stringify({ poolAddress: investigation.poolAddress })
-        },
+      const snapshot: SnapshotResponse = await requestJson(
+        api.createSnapshot("solana-main", investigation.poolAddress),
         "Creating the market snapshot"
       );
       const observationRefs = snapshot.manifest.observationIds;
@@ -821,19 +716,14 @@ function App() {
         `retrieved ${market.retrievedAt}`,
         `snapshot SHA-256 ${snapshot.manifestHash}`
       ].join("; ");
-      const evidence =       await requestJson<{ id: string }>(
-        `/api/investigations/${investigation.id}/evidence`,
-        {
-          method: "POST",
-          headers: authHeaders({ "Content-Type": "application/json" }),
-          body: JSON.stringify({
-            kind: "market_snapshot",
-            source: "CoinGecko Onchain API",
-            observationRefs,
-            summary,
-            quality: "provider_reported"
-          })
-        },
+      const evidence = await requestJson(
+        api.addEvidence(investigation.id, {
+          kind: "market_snapshot",
+          source: "CoinGecko Onchain API",
+          observationRefs,
+          summary,
+          quality: "provider_reported"
+        }),
         "Attaching snapshot evidence"
       );
       await refreshInvestigations();
@@ -844,46 +734,24 @@ function App() {
     if (!selected) return;
     const pool = selected;
     await withResearchAction("experiment", async () => {
-      await requestJson<{ sequence: number }>(
-        "/api/worlds/solana-main/observations/sync",
-        {
-          method: "POST",
-          headers: authHeaders({ "Content-Type": "application/json" }),
-          body: JSON.stringify({ poolAddress: pool.attributes.address })
-        },
+      await requestJson(
+        api.syncObservation("solana-main", pool.attributes.address),
         "Syncing the provider observation"
       );
-      const snapshot = await requestJson<SnapshotResponse>(
-        "/api/worlds/solana-main/snapshots",
-        {
-          method: "POST",
-          headers: authHeaders({ "Content-Type": "application/json" }),
-          body: JSON.stringify({ poolAddress: pool.attributes.address })
-        },
+      const snapshot: SnapshotResponse = await requestJson(
+        api.createSnapshot("solana-main", pool.attributes.address),
         "Creating the market snapshot"
       );
-      const branchPayload = await requestJson<BranchResponse>(
-        `/api/snapshots/${snapshot.id}/branches`,
-        {
-          method: "POST",
-          headers: authHeaders({ "Content-Type": "application/json" }),
-          body: JSON.stringify({
-            name: "25 percent reserve stress",
-            assumptions: { reserveHaircutPercent: 25 }
-          })
-        },
+      const branchPayload = await requestJson(
+        api.createBranch(snapshot.id, "25 percent reserve stress", { reserveHaircutPercent: 25 }),
         "Creating the stress-test branch"
       );
-      const result = await requestJson<ExperimentResult>(
-        `/api/branches/${branchPayload.branch.id}/runs`,
-        {
-          method: "POST",
-          headers: authHeaders({ "Content-Type": "application/json" }),
-          body: JSON.stringify({ reserveHaircutPercent: 25 })
-        },
+      const branchId = String(branchPayload.branch.id);
+      const result: ExperimentResult = await requestJson(
+        api.runExperiment(branchId, 25),
         "Running the reserve stress test"
       );
-      const experiment = { branchId: branchPayload.branch.id, snapshot, result };
+      const experiment = { branchId, snapshot, result };
       setExperimentsByPool((current) => ({
         ...current,
         [pool.attributes.address]: experiment
@@ -917,19 +785,14 @@ function App() {
       `starting reserve ${formatCurrency(result.inputs.market.reserveUsd, true)}`,
       `adjusted reserve ${formatCurrency(result.outputs.adjustedReserveUsd, true)}`
     ].join("; ");
-    await requestJson<{ id: string }>(
-      `/api/investigations/${investigation.id}/evidence`,
-      {
-        method: "POST",
-        headers: authHeaders({ "Content-Type": "application/json" }),
-        body: JSON.stringify({
-          kind: "experiment_run",
-          source,
-          observationRefs,
-          summary,
-          quality: "modeled"
-        })
-      },
+    await requestJson(
+      api.addEvidence(investigation.id, {
+        kind: "experiment_run",
+        source,
+        observationRefs,
+        summary,
+        quality: "modeled"
+      }),
       "Attaching the experiment result"
     );
     await refreshInvestigations();
@@ -954,13 +817,8 @@ function App() {
       return;
     }
     await withResearchAction("hypothesis", async () => {
-      await requestJson<{ id: string }>(
-        `/api/investigations/${investigation.id}/hypotheses`,
-        {
-          method: "POST",
-          headers: authHeaders({ "Content-Type": "application/json" }),
-          body: JSON.stringify({ statement, confidenceBasis: basis })
-        },
+      await requestJson(
+        api.addHypothesis(investigation.id, { statement, confidenceBasis: basis }),
         "Saving the hypothesis"
       );
       setHypothesisStatement("");
@@ -978,13 +836,8 @@ function App() {
       return;
     }
     await withResearchAction("publish", async () => {
-      await requestJson<{ investigation: Record<string, unknown> }>(
-        `/api/investigations/${investigation.id}/publish`,
-        {
-          method: "POST",
-          headers: authHeaders({ "Content-Type": "application/json" }),
-          body: JSON.stringify({ conclusion })
-        },
+      await requestJson(
+        api.publishInvestigation(investigation.id, conclusion),
         "Publishing the investigation"
       );
       setConclusionDraft("");
@@ -996,13 +849,8 @@ function App() {
     if (!activeInvestigation || !activeEvidence.length) return;
     const investigation = activeInvestigation;
     await withResearchAction("attestation", async () => {
-      await requestJson<{ id: string }>(
-        "/api/worlds/solana-main/attestations",
-        {
-          method: "POST",
-          headers: authHeaders({ "Content-Type": "application/json" }),
-          body: JSON.stringify({ investigationId: investigation.id })
-        },
+      await requestJson(
+        api.prepareAttestation("solana-main", investigation.id),
         "Preparing the evidence package"
       );
       await refreshInvestigations();
@@ -1038,16 +886,8 @@ function App() {
       if (!submitted?.signature) {
         throw new Error("The wallet did not return a transaction signature.");
       }
-      await requestJson<{ attestation: Record<string, unknown> }>(
-        `/api/attestations/${attestation.id}/register`,
-        {
-          method: "POST",
-          headers: authHeaders({ "Content-Type": "application/json" }),
-          body: JSON.stringify({
-            signer: publicKey.toBase58(),
-            signature: submitted.signature
-          })
-        },
+      await requestJson(
+        api.registerAttestation(attestation.id, publicKey.toBase58(), submitted.signature),
         "Registering the Devnet attestation"
       );
       await refreshInvestigations();
@@ -1055,22 +895,28 @@ function App() {
   }
 
   async function signIn() {
-    const config = cognitoConfig();
-    if (!config) {
-      setAuthError("Cognito is not configured");
-      return;
+    try {
+      const { actions } = await authApi.getAuthState();
+      const action = actions.find((candidate) => candidate.name === "signIn:cognito");
+      if (!action?.url) {
+        setAuthError("Cognito is not configured");
+        return;
+      }
+      location.assign(action.url);
+    } catch (e) {
+      setAuthError(e instanceof Error ? e.message : "Sign-in failed");
     }
-    await startCognitoLogin(config);
   }
 
-  function signOut() {
-    const config = cognitoConfig();
-    clearEverything(sessionStorage);
-    if (!config) {
+  async function signOut() {
+    try {
+      await submitAuthAction(authApi, { action: "signOut" });
+    } catch (e) {
+      setAuthError(e instanceof Error ? e.message : "Sign-out failed");
+    } finally {
       setAuthenticated(false);
-      return;
+      setPrincipalName("");
     }
-    location.assign(logoutUrl(config));
   }
 
   const selectedReserve = numericValue(selected?.attributes.reserve_in_usd);
@@ -1190,7 +1036,7 @@ function App() {
             </div>
             {principalName && <span className="principal">{principalName}</span>}
             {authReady && (authenticated
-              ? <button className="account-button" onClick={signOut}>Sign out</button>
+              ? <button className="account-button" onClick={() => void signOut()}>Sign out</button>
               : <button className="account-button sign-in" onClick={() => void signIn()}>Sign in</button>)}
           </div>
         </header>
