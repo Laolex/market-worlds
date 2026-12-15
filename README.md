@@ -31,10 +31,14 @@ MW_ALLOW_DEV_AUTH=true
 
 Run `npm run migrate` after enabling development auth to seed the `dev-user`
 owner membership for the local world. Production/Cognito users are stored after
-their first authenticated request. If a world has no members, the first Cognito
-subject that authenticates is bootstrapped as the world owner. This bootstrap
-requires no pre-existing membership and must be removed or replaced before public
-self-registration is enabled.
+their first authenticated request.
+
+A world with no members grants nobody anything. To create the first owner, set
+`MW_BOOTSTRAP_OWNER_SUB` to that person's Cognito `sub` claim value; do not
+substitute their username or email. Restart the API. That subject becomes owner
+on its first authenticated request, and only while the world is still empty;
+once the world has any member the setting does nothing. Remove it after the
+owner exists. Every other membership is provisioned by an operator.
 Membership is checked from PostgreSQL on every collaboration update and periodically
 for active connections; the server does not recreate a removed membership during requests.
 
@@ -45,8 +49,11 @@ canonical write routes continue to require a non-viewer world role.
 
 The browser obtains a short-lived, single-use ticket over authenticated HTTP,
 then sends it as the first WebSocket message; it is not placed in the URL.
-Tickets and update rate limits are currently process-local, so run one server
-instance for collaboration.
+Tickets, update queues, connection caps and rate limits are process-local, so
+only one API instance may run per database. This is enforced: at startup the API
+takes a PostgreSQL session advisory lock and refuses to start if another instance
+holds it. If the lock's connection is lost, the API stops rather than serving
+without it. Restarting is safe; the lock is released when the process exits.
 
 ## Cognito browser login
 

@@ -30,6 +30,12 @@ import {
 } from "./collaboration-security.ts";
 import { createWorldAccessGuards } from "./world-access.ts";
 import {
+  InstanceLockUnavailableError,
+  acquireInstanceLock,
+  mayBootstrapOwner,
+  parseBootstrapOwner
+} from "./startup-guards.ts";
+import {
   canonicalJson,
   extractMemoDigest,
   looksLikeTransactionSignature,
@@ -54,6 +60,8 @@ if (trustedProxyHops > 0) app.set("trust proxy", trustedProxyHops);
 app.use(cors());
 app.use(express.json({ limit: "64kb" }));
 
+// The only subject that may become owner of a world with no members (see startup-guards.ts).
+const bootstrapOwner = parseBootstrapOwner(process.env.MW_BOOTSTRAP_OWNER_SUB);
 const pool = new pg.Pool({
   connectionString: process.env.DATABASE_URL
 });
@@ -107,7 +115,12 @@ async function worldRoleForPrincipal(
       "SELECT 1 FROM world_members WHERE world_id=$1 LIMIT 1",
       [worldId]
     );
-    if (existing.rowCount === 0) {
+    if (mayBootstrapOwner({
+      worldHasMembers: (existing.rowCount ?? 0) > 0,
+      subject: principal.subject,
+      configuredOwner: bootstrapOwner
+    })) {
+      console.log(`Bootstrapping configured owner for empty world ${worldId}`);
       await client.query(
         `INSERT INTO world_members (world_id, user_id, role)
          VALUES ($1,$2,'owner')
@@ -1073,7 +1086,23 @@ wss.on("connection", (
 });
 
 const port = Number(process.env.PORT ?? 3001);
-validateAuthConfiguration();
-server.listen(port, "127.0.0.1", () => {
-  console.log(`Market Worlds API listening on http://127.0.0.1:${port}`);
+async function start(): Promise<void> {
+  validateAuthConfiguration();
+  // A dedicated connection, not a pooled one: the pool may close idle clients,
+  // and closing this one would release the lock.
+  await acquireInstanceLock(
+    new pg.Client({ connectionString: process.env.DATABASE_URL, keepAlive: true }),
+    (reason) => {
+      console.error(`Stopping: ${reason}. The single-instance guarantee no longer holds.`);
+      process.exit(1);
+    }
+  );
+  server.listen(port, "127.0.0.1", () => {
+    console.log(`Market Worlds API listening on http://127.0.0.1:${port}`);
+  });
+}
+start().catch((error) => {
+  if (error instanceof InstanceLockUnavailableError) console.error(error.message);
+  else console.error("Market Worlds API failed to start:", error instanceof Error ? error.message : error);
+  process.exit(1);
 });
