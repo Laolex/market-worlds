@@ -3,14 +3,39 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "packageManager": "npm@11.9.0",
   "scripts": {
-    "dev": "concurrently -k \"tsx watch src/server/index.ts\" \"vite --host 0.0.0.0\"",
+    "dev": "node --input-type=module -e \"import 'aws-cdk-blocks/run'\" -- dev",
     "build": "tsc --noEmit && vite build",
     "server": "tsx src/server/index.ts",
     "migrate": "tsx src/server/migrate.ts",
-    "test": "tsx --test src/server/*.test.ts src/client/*.test.ts",
+    "test": "tsx --test src/server/*.test.ts src/client/*.test.ts cdk-blocks/*.test.ts",
     "probe:ws-burst": "tsx scripts/ws-burst-probe.ts",
-    "probe:devnet-attestation": "tsx scripts/devnet-attestation-check.ts"
+    "probe:devnet-attestation": "tsx scripts/devnet-attestation-check.ts",
+    "spec": "node --input-type=module -e \"import 'aws-cdk-blocks/run'\" -- generate spec",
+    "dev:server": "node --input-type=module -e \"import 'aws-cdk-blocks/run'\" -- dev",
+    "blocks:dev": "node --input-type=module -e \"import 'aws-cdk-blocks/run'\" -- dev",
+    "dev:stop": "node --input-type=module -e \"import 'aws-cdk-blocks/run'\" -- dev stop",
+    "sandbox": "node --input-type=module -e \"import 'aws-cdk-blocks/run'\" -- sandbox",
+    "sandbox:deploy": "node --input-type=module -e \"import 'aws-cdk-blocks/run'\" -- sandbox deploy",
+    "sandbox:preview": "node --input-type=module -e \"import 'aws-cdk-blocks/run'\" -- sandbox preview",
+    "sandbox:destroy": "node --input-type=module -e \"import 'aws-cdk-blocks/run'\" -- sandbox destroy",
+    "sandbox:console": "node --input-type=module -e \"import 'aws-cdk-blocks/run'\" -- sandbox console",
+    "cleanup": "node --input-type=module -e \"import 'aws-cdk-blocks/run'\" -- dev stop --all",
+    "deploy": "node --input-type=module -e \"import 'aws-cdk-blocks/run'\" -- deploy",
+    "secret": "node --input-type=module -e \"import 'aws-cdk-blocks/run'\" -- secret",
+    "config": "node --input-type=module -e \"import 'aws-cdk-blocks/run'\" -- config",
+    "typegen": "node --input-type=module -e \"import 'aws-cdk-blocks/run'\" -- generate types",
+    "destroy": "node --input-type=module -e \"import 'aws-cdk-blocks/run'\" -- destroy",
+    "docs": "node --input-type=module -e \"import 'aws-cdk-blocks/run'\" -- docs",
+    "docs:search": "node --input-type=module -e \"import 'aws-cdk-blocks/run'\" -- docs --search",
+    "docs:api": "node --input-type=module -e \"import 'aws-cdk-blocks/run'\" -- docs --api",
+    "db": "node --input-type=module -e \"import 'aws-cdk-blocks/run'\" -- db",
+    "whoami": "node --input-type=module -e \"import 'aws-cdk-blocks/run'\" -- whoami",
+    "blocks:migrate": "node --input-type=module -e \"import 'aws-cdk-blocks/run'\" -- migrate",
+    "help": "node --input-type=module -e \"import 'aws-cdk-blocks/run'\" -- --help",
+    "generate-client": "node --input-type=module -e \"import 'aws-cdk-blocks/run'\" -- generate client",
+    "vendorize": "node --input-type=module -e \"import 'aws-cdk-blocks/run'\" -- vendorize"
   },
   "dependencies": {
     "@solana/spl-memo": "^0.2.5",
@@ -24,7 +49,10 @@
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "ws": "^8.23.1",
-    "yjs": "^13.6.33"
+    "yjs": "^13.6.33",
+    "aws-cdk-blocks": "1.0.1",
+    "cdk-blocks": "*",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/cors": "^2.8.19",
@@ -38,6 +66,13 @@
     "concurrently": "^10.1.0",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
-    "vite": "^8.4.1"
-  }
+    "vite": "^8.4.1",
+    "aws-cdk-lib": "^2.275.0",
+    "aws-cdk": "^2.1147.0",
+    "constructs": "^10.8.1",
+    "esbuild": "^0.28.2"
+  },
+  "workspaces": [
+    "cdk-blocks"
+  ]
 }
