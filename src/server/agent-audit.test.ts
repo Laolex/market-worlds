@@ -49,7 +49,11 @@ before(async () => {
   pool = new pg.Pool({ connectionString: scopedUrl(), max: 8 });
   const migrations = loadMigrations();
   const result = await runMigrationsOnPool(pool, migrations);
-  assert.deepEqual(result.applied, ["0001_baseline", "0002_agent_audit"]);
+  assert.deepEqual(result.applied, [
+    "0001_baseline",
+    "0002_agent_audit",
+    "0003_agent_research_drafts"
+  ]);
 });
 
 after(async () => {
@@ -110,7 +114,7 @@ test("the forward migration rolls back atomically and can be retried after repai
     assert.deepEqual(ledger.rows.map((row) => row.version), [1]);
     await recoveryPool.query("DROP TABLE agent_runs");
     const recovered = await runMigrationsOnPool(recoveryPool, migrations);
-    assert.deepEqual(recovered.applied, ["0002_agent_audit"]);
+    assert.deepEqual(recovered.applied, ["0002_agent_audit", "0003_agent_research_drafts"]);
     assert.ok((await recoveryPool.query("SELECT to_regclass('agent_stages') AS name")).rows[0]?.name);
   } finally {
     await recoveryPool.end();

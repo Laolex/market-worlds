@@ -199,7 +199,7 @@ test("a database ahead of the code is refused", { skip }, async () => {
     const client = await connect();
     const migrations = loadMigrations();
     await runMigrations(client, migrations);
-    await client.query("INSERT INTO schema_migrations (version,name,checksum) VALUES (3,'from_newer_code','x')");
+    await client.query("INSERT INTO schema_migrations (version,name,checksum) VALUES (4,'from_newer_code','x')");
     await assert.rejects(runMigrations(client, migrations), (error: MigrationError) => error.code === "database_ahead_of_code");
   });
 });
