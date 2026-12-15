@@ -5,6 +5,11 @@ import crypto from "node:crypto";
 import net from "node:net";
 import pg from "pg";
 import { canonicalJson } from "./attestation.ts";
+import { createAgentAuditService } from "./agent-audit-service.ts";
+import {
+  createAgentExperimentAuthorizationService,
+  EXPERIMENT_APPROVAL_LIFETIME_MS
+} from "./agent-experiment-authorization.ts";
 
 const databaseUrl = process.env.MW_TEST_DATABASE_URL;
 const skip = databaseUrl ? false : "MW_TEST_DATABASE_URL is not set";
@@ -78,13 +83,15 @@ async function api(
   path: string,
   subject: string | null = null,
   body?: Record<string, unknown>,
-  serverUrl = baseUrl
+  serverUrl = baseUrl,
+  extraHeaders: Record<string, string> = {}
 ): Promise<{ status: number; contentType: string; body: any; retryAfter: string | null }> {
   const response = await fetch(`${serverUrl}${path}`, {
     method,
     headers: {
       ...(body === undefined ? {} : { "content-type": "application/json" }),
-      ...(subject ? { "x-mw-dev-user": subject } : {})
+      ...(subject ? { "x-mw-dev-user": subject } : {}),
+      ...extraHeaders
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) })
   });
@@ -106,11 +113,12 @@ async function seedObservation(
     marketState?: { reserveUsd: number; volume24hUsd: number; currency: string } | null;
     completeness?: string;
     providerObservedAt?: string | null;
-  } = {}
+  } = {},
+  worldId = WORLD
 ): Promise<{ id: string; sequence: number }> {
   const sequenceResult = await database!.query(
     "SELECT head_sequence FROM worlds WHERE id=$1",
-    [WORLD]
+    [worldId]
   );
   const sequence = Number(sequenceResult.rows[0].head_sequence) + 1;
   const id = crypto.randomUUID();
@@ -128,14 +136,14 @@ async function seedObservation(
      VALUES ($1,$2,$3,$4,'market_state',$5,'USD','test-provider',NULL,$6,$7,
       '/test/pools',$8,$9::jsonb,$10)`,
     [
-      id, WORLD, sequence, poolAddress,
+      id, worldId, sequence, poolAddress,
       marketState?.reserveUsd ?? null, retrievedAt, payloadHash,
       options.providerObservedAt ?? null,
       marketState ? JSON.stringify(marketState) : null,
       completeness
     ]
   );
-  await database!.query("UPDATE worlds SET head_sequence=$1 WHERE id=$2", [sequence, WORLD]);
+  await database!.query("UPDATE worlds SET head_sequence=$1 WHERE id=$2", [sequence, worldId]);
   return { id, sequence };
 }
 
@@ -478,177 +486,227 @@ async function characterizeSnapshotFailure() {
 }
 
 async function characterizeExperimentApi() {
+  const worldId = `experiment-${crypto.randomUUID()}`;
   const poolAddress = "H".repeat(40);
-  const { id: observationId } = await seedObservation(poolAddress);
-  const snapshot = await api("POST", `/api/worlds/${WORLD}/snapshots`, OWNER, { poolAddress });
+  await database!.query(
+    "INSERT INTO worlds (id,name,scope,owner_id) VALUES ($1,$1,'solana',$2)",
+    [worldId, OWNER]
+  );
+  await database!.query(
+    "INSERT INTO world_members (world_id,user_id,role) VALUES ($1,$2,'owner')",
+    [worldId, OWNER]
+  );
+  const { id: observationId } = await seedObservation(poolAddress, {}, worldId);
+  const investigationId = crypto.randomUUID();
+  await database!.query(
+    `INSERT INTO investigations (id,world_id,pool_address,question)
+     VALUES ($1,$2,$3,$4)`,
+    [investigationId, worldId, poolAddress, "Can liquidity withstand a reserve haircut?"]
+  );
+  const snapshot = await api("POST", `/api/worlds/${worldId}/snapshots`, OWNER, { poolAddress });
   assert.equal(snapshot.status, 200);
 
-  const noAuth = await api("POST", `/api/snapshots/${snapshot.body.id}/branches`);
+  const noAuth = await api(
+    "POST",
+    `/api/snapshots/${snapshot.body.id}/branches`
+  );
   assert.deepEqual(
     { status: noAuth.status, body: noAuth.body },
     { status: 401, body: { error: "authentication_required" } }
   );
-  const viewerBranch = await api("POST", `/api/snapshots/${snapshot.body.id}/branches`, VIEWER, {});
-  assert.deepEqual(
-    { status: viewerBranch.status, body: viewerBranch.body },
-    { status: 403, body: { error: "world_write_permission_required" } }
+  const directBranch = await api(
+    "POST",
+    `/api/snapshots/${snapshot.body.id}/branches`,
+    OWNER,
+    { name: "Must not bypass approval", assumptions: { reserveHaircutPercent: 25 } }
   );
-
-  const created = await api("POST", `/api/snapshots/${snapshot.body.id}/branches`, OWNER, {
-    name: "Characterized branch",
-    assumptions: { reserveHaircutPercent: 5, note: "stored but not enforced" }
-  });
-  assert.equal(created.status, 200);
-  assert.deepEqual(Object.keys(created.body), ["branch"]);
-  assert.deepEqual(Object.keys(created.body.branch).sort(), [
-    "assumptions", "id", "name", "snapshot_id", "world_id"
-  ].sort());
-  assert.deepEqual(created.body.branch.assumptions, {
-    reserveHaircutPercent: 5,
-    note: "stored but not enforced"
-  });
-  const branchId = created.body.branch.id as string;
-  const invalidRun = await api("POST", `/api/branches/${branchId}/runs`, OWNER, {
-    reserveHaircutPercent: 91
-  });
   assert.deepEqual(
-    { status: invalidRun.status, body: invalidRun.body },
-    { status: 400, body: { error: "invalid_reserve_haircut", min: 0, max: 90 } }
+    { status: directBranch.status, body: directBranch.body },
+    { status: 409, body: { error: "human_approval_required" } }
   );
-
-  const viewerRun = await api("POST", `/api/branches/${branchId}/runs`, VIEWER, {
+  const directRun = await api("POST", `/api/branches/${crypto.randomUUID()}/runs`, OWNER, {
     reserveHaircutPercent: 25
   });
   assert.deepEqual(
-    { status: viewerRun.status, body: viewerRun.body },
-    { status: 403, body: { error: "world_write_permission_required" } }
+    { status: directRun.status, body: directRun.body },
+    { status: 409, body: { error: "human_approval_required" } }
+  );
+  const noBypassWrites = await database!.query(
+    `SELECT
+       (SELECT count(*)::int FROM branches WHERE world_id=$1) AS branches,
+       (SELECT count(*)::int FROM experiment_runs) AS runs`,
+    [worldId]
+  );
+  assert.equal(noBypassWrites.rows[0].branches, 0);
+  assert.equal(noBypassWrites.rows[0].runs, 0);
+
+  const agentId = `agent-${crypto.randomUUID()}`;
+  await database!.query(
+    "INSERT INTO users (id,subject,display_name) VALUES ($1,$1,$1)",
+    [agentId]
+  );
+  await database!.query(
+    "INSERT INTO world_members (world_id,user_id,role) VALUES ($1,$2,'agent')",
+    [worldId, agentId]
+  );
+  const audit = createAgentAuditService(database!);
+  const run = await audit.createRun({
+    worldId,
+    investigationId,
+    initiatedBySubject: OWNER,
+    agentId,
+    workflowVersion: "research/v1",
+    capabilityProfileRef: "profile/read-only/v1",
+    idempotencyKey: `run-${crypto.randomUUID()}`
+  });
+  await audit.transitionRun({
+    runId: run.id,
+    action: "start",
+    idempotencyKey: `start-${crypto.randomUUID()}`,
+    actor: { kind: "agent", subject: agentId, agentId }
+  });
+  const authorizations = createAgentExperimentAuthorizationService(database!);
+  await authorizations.grantRun({
+    runId: run.id,
+    createdBySubject: OWNER,
+    expiresAtEpochMs: Date.now() + 2 * EXPERIMENT_APPROVAL_LIFETIME_MS,
+    idempotencyKey: `grant-${crypto.randomUUID()}`
+  });
+
+  const eligible = await api(
+    "GET",
+    `/api/worlds/${worldId}/investigations/${investigationId}/experiment-runs`,
+    OWNER
+  );
+  assert.deepEqual(eligible.body.runs.map((eligibleRun: { id: string }) => eligibleRun.id), [run.id]);
+  const agentSnapshot = await api(
+    "POST",
+    `/api/worlds/${worldId}/snapshots`,
+    agentId,
+    { poolAddress }
+  );
+  assert.deepEqual(
+    { status: agentSnapshot.status, body: agentSnapshot.body },
+    { status: 403, body: { error: "human_actor_required" } }
   );
 
+  const approvalPath =
+    `/api/worlds/${worldId}/investigations/${investigationId}/experiment-approvals`;
+  const approvalBody = {
+    agentRunId: run.id,
+    snapshotId: snapshot.body.id,
+    parameters: { reserveHaircutPercent: 25 }
+  };
+  const missingIdempotency = await api("POST", approvalPath, OWNER, approvalBody);
+  assert.deepEqual(
+    { status: missingIdempotency.status, body: missingIdempotency.body },
+    { status: 400, body: { error: "invalid_input" } }
+  );
+  const request = await api("POST", approvalPath, OWNER, approvalBody, baseUrl, {
+    "Idempotency-Key": "characterization-approval"
+  });
+  assert.equal(request.status, 201);
+  assert.equal(request.body.request.model_version, "liquidity-stress-2");
+  assert.equal(request.body.request.snapshot_hash, snapshot.body.manifestHash);
+  assert.equal(request.body.request.agent_run_id, run.id);
+  assert.equal(
+    request.body.request.expires_at_epoch_ms - Date.now() <= EXPERIMENT_APPROVAL_LIFETIME_MS,
+    true
+  );
+  assert.match(request.body.requestHash, /^[0-9a-f]{64}$/);
+
+  const agentApproval = await api(
+    "POST",
+    `/api/experiment-approvals/${request.body.request.authorization_id}/approve`,
+    agentId,
+    {}
+  );
+  assert.deepEqual(
+    { status: agentApproval.status, body: agentApproval.body },
+    { status: 403, body: { error: "human_actor_required" } }
+  );
+  const approval = await api(
+    "POST",
+    `/api/experiment-approvals/${request.body.request.authorization_id}/approve`,
+    OWNER,
+    {}
+  );
+  assert.equal(approval.status, 200);
+  assert.equal(approval.body.envelope.request_hash, request.body.requestHash);
+  assert.equal(approval.body.envelope.approved_by_subject, OWNER);
+
+  const wrongHash = await api(
+    "POST",
+    `/api/experiment-approvals/${request.body.request.authorization_id}/execute`,
+    OWNER,
+    { requestHash: "0".repeat(64) }
+  );
+  assert.deepEqual(
+    { status: wrongHash.status, body: wrongHash.body },
+    { status: 409, body: { error: "request_hash_mismatch" } }
+  );
+  const executePath = `/api/experiment-approvals/${request.body.request.authorization_id}/execute`;
+  const execution = await api("POST", executePath, OWNER, {
+    requestHash: request.body.requestHash
+  });
+  const retriedExecution = await api("POST", executePath, OWNER, {
+    requestHash: request.body.requestHash
+  });
+  assert.equal(execution.status, 200);
+  assert.equal(retriedExecution.status, 200);
+  assert.deepEqual(retriedExecution.body, execution.body);
+  assert.equal(execution.body.requestHash, request.body.requestHash);
+  assert.equal(execution.body.branch.assumptionSchemaVersion, "liquidity-stress-assumptions-1");
+  assert.deepEqual(execution.body.branch.assumptions, { reserveHaircutPercent: 25 });
+  assert.equal(execution.body.result.inputs.market.observationId, observationId);
+  assert.equal(execution.body.result.inputs.snapshotHash, snapshot.body.manifestHash);
+
+  const persisted = await database!.query(
+    `SELECT er.authorization_id,er.authorization_request_hash,er.status,
+            b.assumption_schema_version,b.assumptions
+       FROM experiment_runs er
+       JOIN branches b ON b.id=er.branch_id
+      WHERE er.authorization_id=$1`,
+    [request.body.request.authorization_id]
+  );
+  assert.equal(persisted.rowCount, 1);
+  assert.equal(persisted.rows[0].authorization_id, request.body.request.authorization_id);
+  assert.equal(persisted.rows[0].authorization_request_hash, request.body.requestHash);
+  assert.equal(persisted.rows[0].status, "completed");
+  assert.equal(persisted.rows[0].assumption_schema_version, "liquidity-stress-assumptions-1");
+  assert.deepEqual(persisted.rows[0].assumptions, { reserveHaircutPercent: 25 });
+  const eventCount = await database!.query(
+    `SELECT count(*)::int AS count FROM agent_experiment_events
+      WHERE authorization_id=$1`,
+    [request.body.request.authorization_id]
+  );
+  assert.equal(eventCount.rows[0].count, 3);
+
   const incompleteSnapshotId = crypto.randomUUID();
+  const incompleteManifest = { schemaVersion: "mw-snapshot-2" };
+  const incompleteManifestHash = crypto.createHash("sha256")
+    .update(canonicalJson(incompleteManifest))
+    .digest("hex");
   await database!.query(
     `INSERT INTO snapshots (id,world_id,sequence,manifest_hash,canonical_manifest)
      VALUES ($1,$2,0,$3,$4::jsonb)`,
-    [incompleteSnapshotId, WORLD, "0".repeat(64), JSON.stringify({ schemaVersion: "mw-snapshot-2" })]
+    [incompleteSnapshotId, worldId, incompleteManifestHash, JSON.stringify(incompleteManifest)]
   );
-  const incompleteBranch = await api(
-    "POST",
-    `/api/snapshots/${incompleteSnapshotId}/branches`,
-    OWNER,
-    {}
-  );
-  assert.equal(incompleteBranch.status, 200);
-  const runsBeforeIncomplete = await database!.query(
-    "SELECT count(*)::int AS count FROM experiment_runs"
-  );
-  const incompleteRun = await api(
-    "POST",
-    `/api/branches/${incompleteBranch.body.branch.id}/runs`,
-    OWNER,
-    { reserveHaircutPercent: 25 }
-  );
+  const incompleteRequest = await api("POST", approvalPath, OWNER, {
+    ...approvalBody,
+    snapshotId: incompleteSnapshotId
+  }, baseUrl, { "Idempotency-Key": "incomplete-snapshot-approval" });
   assert.deepEqual(
-    { status: incompleteRun.status, body: incompleteRun.body },
+    { status: incompleteRequest.status, body: incompleteRequest.body },
     { status: 422, body: { error: "insufficient_snapshot_data" } }
   );
-  const runsAfterIncomplete = await database!.query(
-    "SELECT count(*)::int AS count FROM experiment_runs"
-  );
-  assert.equal(runsAfterIncomplete.rows[0].count, runsBeforeIncomplete.rows[0].count);
-
-  const body = { reserveHaircutPercent: 25 };
-  const first = await api("POST", `/api/branches/${branchId}/runs`, OWNER, body);
-  const second = await api("POST", `/api/branches/${branchId}/runs`, OWNER, body);
-  assert.equal(first.status, 200);
-  assert.equal(second.status, 200);
-  assert.deepEqual(Object.keys(first.body).sort(), [
-    "id", "inputs", "inputsHash", "modelVersion", "outputs"
-  ].sort());
-  assert.deepEqual(Object.keys(first.body.inputs).sort(), [
-    "market", "modelVersion", "reserveHaircutPercent", "snapshotHash", "snapshotId",
-    "snapshotSequence"
-  ].sort());
-  assert.deepEqual(Object.keys(first.body.inputs.market).sort(), [
-    "currency", "observationId", "observationSequence", "poolAddress",
-    "providerObservedAt", "reserveUsd", "retrievedAt", "source", "volume24hUsd"
-  ].sort());
-  assert.deepEqual(Object.keys(first.body.outputs).sort(), [
-    "adjustedReserveUsd", "baselineReserveTo24hVolumeRatio", "baselineReserveUsd",
-    "percentageChangeFromBaseline", "stressedReserveTo24hVolumeRatio", "warning"
-  ].sort());
-  assert.notEqual(first.body.id, second.body.id);
-  assert.equal(first.body.modelVersion, "liquidity-stress-2");
-  assert.equal(first.body.inputs.reserveHaircutPercent, 25);
-  assert.equal(first.body.inputs.market.observationId, observationId);
-  assert.equal(first.body.inputs.snapshotHash, snapshot.body.manifestHash);
-  assert.equal(first.body.inputsHash, second.body.inputsHash);
-  assert.equal(
-    first.body.inputsHash,
-    crypto.createHash("sha256").update(canonicalJson(first.body.inputs)).digest("hex")
-  );
-  assert.deepEqual(first.body.inputs, second.body.inputs);
-  assert.deepEqual(first.body.outputs, {
-    baselineReserveUsd: 100_000,
-    adjustedReserveUsd: 75_000,
-    baselineReserveTo24hVolumeRatio: 4,
-    stressedReserveTo24hVolumeRatio: 3,
-    percentageChangeFromBaseline: -25,
-    warning: "Descriptive liquidity stress only; not slippage or price impact"
-  });
-  assert.deepEqual(first.body.outputs, second.body.outputs);
-
-  const runs = await database!.query(
-    `SELECT model_version,input_hash,inputs,outputs,status FROM experiment_runs
-     WHERE branch_id=$1 ORDER BY created_at,id`,
-    [branchId]
-  );
-  assert.equal(runs.rowCount, 2);
-  assert.equal(runs.rows[0].model_version, first.body.modelVersion);
-  assert.equal(runs.rows[0].status, "completed");
-  assert.equal(runs.rows[0].input_hash, first.body.inputsHash);
-  assert.deepEqual(runs.rows[0].inputs, first.body.inputs);
-  assert.deepEqual(runs.rows[0].outputs, first.body.outputs);
-
-  const inconsistentPool = "J".repeat(40);
-  await seedObservation(inconsistentPool, {
-    marketState: { reserveUsd: 0, volume24hUsd: 25_000, currency: "USD" }
-  });
-  const inconsistentSnapshot = await api(
-    "POST",
-    `/api/worlds/${WORLD}/snapshots`,
-    OWNER,
-    { poolAddress: inconsistentPool }
-  );
-  assert.equal(inconsistentSnapshot.status, 200);
-  assert.equal(inconsistentSnapshot.body.manifest.marketInputs.reserveUsd, 0);
-  const inconsistentBranch = await api(
-    "POST",
-    `/api/snapshots/${inconsistentSnapshot.body.id}/branches`,
-    OWNER,
-    {}
-  );
-  assert.equal(inconsistentBranch.status, 200);
-  const inconsistentRun = await api(
-    "POST",
-    `/api/branches/${inconsistentBranch.body.branch.id}/runs`,
-    OWNER,
-    { reserveHaircutPercent: 25 }
-  );
-  assert.deepEqual(
-    { status: inconsistentRun.status, body: inconsistentRun.body },
-    { status: 422, body: { error: "insufficient_snapshot_data" } }
-  );
-  const inconsistentRuns = await database!.query(
-    "SELECT count(*)::int AS count FROM experiment_runs WHERE branch_id=$1",
-    [inconsistentBranch.body.branch.id]
-  );
-  assert.equal(inconsistentRuns.rows[0].count, 0);
 }
 
 test("live signal, snapshot, and experiment API characterization", { skip }, async (t) => {
   await t.test("signal response and provider errors", characterizeSignalApi);
   await t.test("snapshot auth, completeness, determinism, and persistence", characterizeSnapshotApi);
   await t.test("snapshot rollback on malformed persisted timestamps", characterizeSnapshotFailure);
-  await t.test("experiment runs, request bounds, and branch assumptions", characterizeExperimentApi);
+  await t.test("experiment execution requires human approval and an active granted run", characterizeExperimentApi);
 });
 
 test("investigation GET routes preserve their response contract", { skip }, async () => {

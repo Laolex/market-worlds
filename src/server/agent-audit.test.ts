@@ -52,7 +52,8 @@ before(async () => {
   assert.deepEqual(result.applied, [
     "0001_baseline",
     "0002_agent_audit",
-    "0003_agent_research_drafts"
+    "0003_agent_research_drafts",
+    "0004_experiment_approval"
   ]);
 });
 
@@ -114,7 +115,11 @@ test("the forward migration rolls back atomically and can be retried after repai
     assert.deepEqual(ledger.rows.map((row) => row.version), [1]);
     await recoveryPool.query("DROP TABLE agent_runs");
     const recovered = await runMigrationsOnPool(recoveryPool, migrations);
-    assert.deepEqual(recovered.applied, ["0002_agent_audit", "0003_agent_research_drafts"]);
+    assert.deepEqual(recovered.applied, [
+      "0002_agent_audit",
+      "0003_agent_research_drafts",
+      "0004_experiment_approval"
+    ]);
     assert.ok((await recoveryPool.query("SELECT to_regclass('agent_stages') AS name")).rows[0]?.name);
   } finally {
     await recoveryPool.end();

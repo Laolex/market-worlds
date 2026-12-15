@@ -49,7 +49,9 @@ V1 focuses on Solana liquidity pools. It combines public market exploration with
 | Add or change shared notes | No | No | Yes |
 | Read investigations and evidence | No | Yes | Yes |
 | Create or change investigations, hypotheses, and evidence | No | No | Yes |
-| Create snapshots, branches, or experiment runs | No | No | Yes |
+| Capture market snapshots | No | No | Owner, editor, experimenter only |
+| Request, approve, and execute an experiment | No | No | Owner, editor, experimenter only; explicit human approval required |
+| Create an experiment branch and run | No | No | Server-side only, after validating and consuming the exact human approval |
 | Prepare attestations | No | No | Yes |
 | Publish conclusions | No | No | Owner and editor. Experimenter only with an explicit `publish` grant in `document_permissions` for that investigation. Agent never. |
 
@@ -63,7 +65,7 @@ This is the intended product policy. The API enforces it with separate read and 
 4. Sign in with Cognito to work in the Solana world.
 5. Create or resume an investigation for the selected pool and write a specific research question.
 6. Sync fresh provider observations and capture an immutable snapshot with a canonical manifest and hash.
-7. Optionally create a branch, state its assumptions, and run a deterministic stress scenario against the frozen snapshot.
+7. Select an existing active delegated agent run, capture a fresh snapshot, review the exact experiment request, and explicitly approve it before the server creates a branch and runs the deterministic stress scenario.
 8. Attach snapshots and experiment results to the investigation. Add one or more hypotheses and explain the confidence basis.
 9. Write and publish a conclusion once the investigation has evidence and at least one hypothesis.
 10. Prepare an evidence package, review its contents, and optionally submit its hash as a Solana Devnet Memo transaction.
@@ -126,12 +128,16 @@ The current V2 rule is a descriptive heuristic:
 
 ### 6.6 Branches and experiments
 
-- Create an experiment branch from a snapshot, with a name and explicit assumptions.
+- Direct branch and experiment-run creation endpoints are disabled; they return `human_approval_required`.
+- An experiment request must reference an existing active agent run and a persisted run-scoped grant for `liquidity-stress-2`. Slice 4 does not create or simulate agent runs, and the provider/runtime integration is not implemented.
+- Bind the request to the exact snapshot hash, model/version, parameters, world, investigation, requesting human, agent run, and one-hour expiry. Store the canonical request and its hash.
+- Require an authorized human to approve the exact request. Record the approval envelope, approver, timestamp, and hash. Consume that approval atomically with branch/run creation and experiment persistence; exact retries return the existing result.
+- Create the experiment branch from the approved snapshot with its versioned assumptions only as part of that transaction.
 - Store experiment inputs, outputs, status, model version, and input hash.
 - Use frozen snapshot inputs for a run. Do not silently substitute live values after the snapshot is created.
 - Keep each run linked to its branch and make runs within a branch reviewable and comparable, including their assumptions, model versions, and input hashes.
 - V1 includes the deterministic `liquidity-stress-2` reserve-haircut experiment.
-- The current UI runs a 25% reserve haircut. The API accepts a `reserveHaircutPercent` from 0 through 90 and rejects values outside that range.
+- The current UI requests a 25% reserve haircut. The API requires a finite JSON number from 0 through 90 inclusive and rejects unknown parameters and type coercion. Branch override operations must separately enforce the ratified no-op rule.
 - Surface the adjusted reserve, model version, snapshot reference, and input hash with the result.
 - Label results as scenario analysis, not prediction.
 
@@ -186,6 +192,7 @@ The current persistence model includes:
 - `world_events` for sequenced world events.
 - `observations` and `snapshots` for source data and frozen manifests.
 - `branches` and `experiment_runs` for assumptions and reproducible scenarios.
+- `agent_runs`, `agent_run_grants`, `agent_experiment_approvals`, and `agent_experiment_events` for attributed run scope, one-use human approval, execution, and audit lineage.
 - `investigations`, `hypotheses`, and `evidence` for the research record.
 - `attestations` for package hashes and chain registration.
 - `y_updates` for persisted collaboration document updates.

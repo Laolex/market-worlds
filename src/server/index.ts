@@ -7,7 +7,7 @@ import cors from "cors";
 import { WebSocketServer, WebSocket } from "ws";
 import * as Y from "yjs";
 import { Connection, clusterApiUrl } from "@solana/web3.js";
-import { buildMarketInputs, runLiquidityStress } from "./market-state.ts";
+import { buildMarketInputs } from "./market-state.ts";
 import {
   evaluateHourlyVolumeSignal,
   SignalCalculationError,
@@ -41,6 +41,10 @@ import { createWorldAccessGuards } from "./world-access.ts";
 import { poolAddressValid, registerInvestigationRoutes } from "./investigation-routes.ts";
 import { createResearchReadRepository } from "./research-read-service.ts";
 import {
+  AgentExperimentError,
+  createAgentExperimentAuthorizationService
+} from "./agent-experiment-authorization.ts";
+import {
   canonicalJson,
   extractMemoDigest,
   looksLikeTransactionSignature,
@@ -69,6 +73,7 @@ const pool = new pg.Pool({
   connectionString: process.env.DATABASE_URL
 });
 const researchReads = createResearchReadRepository(pool);
+const experimentAuthorizations = createAgentExperimentAuthorizationService(pool);
 
 const rooms = new Map<string, Y.Doc>();
 const roomLoads = new Map<string, Promise<Y.Doc>>();
@@ -144,9 +149,54 @@ async function worldRoleForSubject(subject: string, worldId: string): Promise<Wo
   return knownRoles.find((knownRole) => knownRole === role) ?? null;
 }
 
-const { ensureWorldReadAccess, ensureWorldWriteAccess } =
+const {
+  ensureWorldReadAccess,
+  ensureWorldWriteAccess,
+  ensureHumanWorldWriteAccess
+} =
   createWorldAccessGuards(worldRoleForPrincipal);
 registerInvestigationRoutes(app, { pool, requireAuthenticated, ensureWorldWriteAccess });
+
+function experimentErrorStatus(code: AgentExperimentError["code"]): number {
+  switch (code) {
+    case "invalid_input": return 400;
+    case "world_membership_required":
+    case "world_write_permission_required":
+    case "human_actor_required":
+    case "grant_scope_denied":
+    case "approval_actor_mismatch": return 403;
+    case "run_not_found":
+    case "grant_not_found":
+    case "investigation_not_found":
+    case "snapshot_not_found":
+    case "request_not_found": return 404;
+    case "insufficient_snapshot_data": return 422;
+    case "request_expired": return 410;
+    case "run_not_active":
+    case "grant_expired":
+    case "grant_revoked":
+    case "approval_required":
+    case "approval_already_recorded":
+    case "request_hash_mismatch":
+    case "idempotency_conflict": return 409;
+    case "snapshot_integrity_violation":
+    case "integrity_violation": return 500;
+  }
+}
+
+function sendExperimentError(error: unknown, res: Response): boolean {
+  if (!(error instanceof AgentExperimentError)) return false;
+  res.status(experimentErrorStatus(error.code)).json({ error: error.code });
+  return true;
+}
+
+function hasExactBodyKeys(value: unknown, keys: readonly string[]): boolean {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const actual = Object.keys(value).sort();
+  const expected = [...keys].sort();
+  return actual.length === expected.length &&
+    actual.every((key, index) => key === expected[index]);
+}
 app.get("/api/health", (_req, res) => {
   res.json({ status: "ok", service: "market-worlds" });
 });
@@ -395,7 +445,7 @@ function sendSignalError(
 
 app.post("/api/worlds/:worldId/snapshots", requireAuthenticated, async (req, res) => {
   const worldId = String(req.params.worldId);
-  if (!(await ensureWorldWriteAccess(req as AuthenticatedRequest, res, worldId))) return;
+  if (!(await ensureHumanWorldWriteAccess(req as AuthenticatedRequest, res, worldId))) return;
   const poolAddress = String(req.body.poolAddress ?? "");
   if (!poolAddressValid(poolAddress)) {
     res.status(400).json({ error: "invalid_pool_address" });
@@ -501,92 +551,130 @@ app.post("/api/worlds/:worldId/snapshots", requireAuthenticated, async (req, res
 });
 
 app.post("/api/snapshots/:snapshotId/branches", requireAuthenticated, async (req, res) => {
-  const snapshot = await pool.query(
-    "SELECT world_id FROM snapshots WHERE id=$1",
-    [req.params.snapshotId]
-  );
-  if (snapshot.rowCount !== 1) {
-    res.status(404).json({ error: "snapshot_not_found" });
-    return;
-  }
-  if (!(await ensureWorldWriteAccess(req as AuthenticatedRequest, res, snapshot.rows[0].world_id))) return;
-  const branchId = crypto.randomUUID();
-  const result = await pool.query(
-    `INSERT INTO branches (id,world_id,snapshot_id,name,assumptions)
-     SELECT $1,world_id,id,$2,$3::jsonb FROM snapshots WHERE id=$4
-     RETURNING id,world_id,snapshot_id,name,assumptions`,
-    [branchId, String(req.body.name ?? "Liquidity stress"),
-      JSON.stringify(req.body.assumptions ?? {}), req.params.snapshotId]
-  );
-  if (result.rowCount !== 1) {
-    res.status(404).json({ error: "snapshot_not_found" });
-    return;
-  }
-  res.json({ branch: result.rows[0] });
+  res.status(409).json({ error: "human_approval_required" });
 });
 
 app.post("/api/branches/:branchId/runs", requireAuthenticated, async (req, res) => {
-  const branchWorld = await pool.query(
-    "SELECT world_id FROM branches WHERE id=$1",
-    [req.params.branchId]
-  );
-  if (branchWorld.rowCount !== 1) {
-    res.status(404).json({ error: "branch_not_found" });
-    return;
-  }
-  if (!(await ensureWorldWriteAccess(req as AuthenticatedRequest, res, branchWorld.rows[0].world_id))) return;
-  const haircutPercent = Number(req.body.reserveHaircutPercent);
-  if (!Number.isFinite(haircutPercent) || haircutPercent < 0 || haircutPercent > 90) {
-    res.status(400).json({ error: "invalid_reserve_haircut", min: 0, max: 90 });
-    return;
-  }
-  const branch = await pool.query(
-    `SELECT b.*,s.canonical_manifest,s.manifest_hash,s.sequence
-     FROM branches b JOIN snapshots s ON s.id=b.snapshot_id
-     WHERE b.id=$1`,
-    [req.params.branchId]
-  );
-  if (branch.rowCount !== 1) {
-    res.status(404).json({ error: "branch_not_found" });
-    return;
-  }
-  const manifest = branch.rows[0].canonical_manifest;
-  const marketInputs = manifest?.marketInputs;
-  if (!marketInputs ||
-      !Number.isFinite(Number(marketInputs.reserveUsd)) ||
-      Number(marketInputs.reserveUsd) <= 0 ||
-      !Number.isFinite(Number(marketInputs.volume24hUsd)) ||
-      Number(marketInputs.volume24hUsd) <= 0) {
-    res.status(422).json({ error: "insufficient_snapshot_data" });
-    return;
-  }
-  const frozenInputs = {
-    ...marketInputs,
-    reserveUsd: Number(marketInputs.reserveUsd),
-    volume24hUsd: Number(marketInputs.volume24hUsd)
-  };
-  const inputs = {
-    reserveHaircutPercent: haircutPercent,
-    snapshotId: branch.rows[0].snapshot_id,
-    snapshotSequence: Number(branch.rows[0].sequence),
-    snapshotHash: branch.rows[0].manifest_hash,
-    market: frozenInputs,
-    modelVersion: "liquidity-stress-2"
-  };
-  const outputs = runLiquidityStress(frozenInputs, haircutPercent);
-  const inputsHash = crypto.createHash("sha256")
-    .update(canonicalJson(inputs)).digest("hex");
-  const runId = crypto.randomUUID();
-  await pool.query(
-    `INSERT INTO experiment_runs
-     (id,branch_id,model_version,input_hash,inputs,outputs,status)
-     VALUES ($1,$2,$3,$4,$5::jsonb,$6::jsonb,'completed')`,
-    [runId, req.params.branchId, "liquidity-stress-2", inputsHash,
-      canonicalJson(inputs), canonicalJson(outputs)]
-  );
-  res.json({ id: runId, modelVersion: "liquidity-stress-2",
-    inputsHash, inputs, outputs });
+  res.status(409).json({ error: "human_approval_required" });
 });
+
+app.get(
+  "/api/worlds/:worldId/investigations/:investigationId/experiment-runs",
+  requireAuthenticated,
+  async (req, res) => {
+    const principal = (req as AuthenticatedRequest).principal;
+    if (!principal) {
+      res.status(401).json({ error: "authentication_required" });
+      return;
+    }
+    if (!(await ensureWorldReadAccess(
+      req as AuthenticatedRequest,
+      res,
+      String(req.params.worldId)
+    ))) return;
+    try {
+      const runs = await experimentAuthorizations.listEligibleRuns({
+        worldId: String(req.params.worldId),
+        investigationId: String(req.params.investigationId),
+        subject: principal.subject
+      });
+      res.json({ runs });
+    } catch (error) {
+      if (!sendExperimentError(error, res)) throw error;
+    }
+  }
+);
+
+app.post(
+  "/api/worlds/:worldId/investigations/:investigationId/experiment-approvals",
+  requireAuthenticated,
+  async (req, res) => {
+    const principal = (req as AuthenticatedRequest).principal;
+    if (!principal) {
+      res.status(401).json({ error: "authentication_required" });
+      return;
+    }
+    if (!hasExactBodyKeys(req.body, ["agentRunId", "snapshotId", "parameters"])) {
+      res.status(400).json({ error: "invalid_input" });
+      return;
+    }
+    if (!(await ensureHumanWorldWriteAccess(
+      req as AuthenticatedRequest,
+      res,
+      String(req.params.worldId)
+    ))) return;
+    const idempotencyKey = req.get("Idempotency-Key");
+    if (!idempotencyKey) {
+      res.status(400).json({ error: "invalid_input" });
+      return;
+    }
+    try {
+      const approval = await experimentAuthorizations.createApprovalRequest({
+        worldId: String(req.params.worldId),
+        investigationId: String(req.params.investigationId),
+        snapshotId: req.body.snapshotId,
+        agentRunId: req.body.agentRunId,
+        parameters: req.body.parameters,
+        requestingHumanSubject: principal.subject,
+        idempotencyKey
+      });
+      res.status(201).json(approval);
+    } catch (error) {
+      if (!sendExperimentError(error, res)) throw error;
+    }
+  }
+);
+
+app.post(
+  "/api/experiment-approvals/:authorizationId/approve",
+  requireAuthenticated,
+  async (req, res) => {
+    const principal = (req as AuthenticatedRequest).principal;
+    if (!principal) {
+      res.status(401).json({ error: "authentication_required" });
+      return;
+    }
+    if (req.body && Object.keys(req.body).length !== 0) {
+      res.status(400).json({ error: "invalid_input" });
+      return;
+    }
+    try {
+      const approval = await experimentAuthorizations.approve({
+        authorizationId: String(req.params.authorizationId),
+        approvedBySubject: principal.subject
+      });
+      res.json(approval);
+    } catch (error) {
+      if (!sendExperimentError(error, res)) throw error;
+    }
+  }
+);
+
+app.post(
+  "/api/experiment-approvals/:authorizationId/execute",
+  requireAuthenticated,
+  async (req, res) => {
+    const principal = (req as AuthenticatedRequest).principal;
+    if (!principal) {
+      res.status(401).json({ error: "authentication_required" });
+      return;
+    }
+    if (!hasExactBodyKeys(req.body, ["requestHash"])) {
+      res.status(400).json({ error: "invalid_input" });
+      return;
+    }
+    try {
+      const execution = await experimentAuthorizations.execute({
+        authorizationId: String(req.params.authorizationId),
+        requestHash: req.body.requestHash,
+        executingHumanSubject: principal.subject
+      });
+      res.json(execution);
+    } catch (error) {
+      if (!sendExperimentError(error, res)) throw error;
+    }
+  }
+);
 
 app.get("/api/branches/:branchId/compare", requireAuthenticated, async (req, res) => {
   const branchWorld = await pool.query(

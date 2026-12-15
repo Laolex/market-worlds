@@ -12,6 +12,18 @@ Since the previous update (2026-12-07): viewer read access is fixed, unauthentic
 
 Still open before V1: the authenticated research workflow end to end with a real account, single-instance enforcement, first-owner bootstrap, attestation status recording and the in-app verifier, the Phantom browser signing path, a repeatable collaboration evidence run, isolation of probe data in the shared database, and the accessibility/mobile/provider-failure checks. See "Remaining before calling V1 complete".
 
+## A1.5 Slice 4 update — 2026-12-15
+
+Slice 4 is implemented and verified in the isolated worktree `/home/laolex/market-worlds-a1-5-slice-4-human-approved-execution`, based on Slice 3 commit `9db88de6e1767983ca340ab316f6deeb9f68d84b`. The work is **uncommitted**; implementation authorization did not authorize a commit.
+
+- Forward migration `0004_experiment_approval.sql` persists run-scoped grants, exact approval requests and envelopes, execution references, and lifecycle events.
+- Execution is limited to the existing `liquidity-stress-2` model and requires an active real agent run plus a persisted, capability-scoped grant. The application does not create or simulate runs.
+- The one-hour request binds the snapshot hash, model/version, parameters, world, investigation, requesting human, and run. An authorized human approves the exact request; branch/run creation and approval consumption are atomic, and exact retries return the existing execution.
+- Legacy direct branch and run endpoints now reject writes with `human_approval_required`. The UI requires a pre-existing delegated run and displays the canonical request and hash before the human approval action.
+- Verification: `npm run build` passed; the full serialized database-backed suite passed 236/236 tests; `git diff --check` passed.
+
+The provider/runtime integration that creates real agent runs and grants remains unimplemented (Slice 6). Consequently, the experiment UI has no eligible run until an authorized producer exists. Retention expiry execution, schedulers, and deletion/restore reconciliation remain deferred; this work does not claim them operational.
+
 ## Built
 
 ### Market dashboard

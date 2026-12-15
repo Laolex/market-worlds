@@ -31,7 +31,8 @@ export function createWorldAccessGuards(lookupRole: WorldRoleLookup) {
     level: WorldAccessLevel,
     req: AuthenticatedRequest,
     res: Response,
-    worldId: string
+    worldId: string,
+    humanOnly = false
   ): Promise<boolean> {
     if (!req.principal) {
       res.status(401).json({ error: "authentication_required" });
@@ -40,6 +41,10 @@ export function createWorldAccessGuards(lookupRole: WorldRoleLookup) {
     const role = await lookupRole(req.principal, worldId);
     if (!role || !roleCanReadDraft(role)) {
       res.status(403).json({ error: "world_membership_required" });
+      return false;
+    }
+    if (humanOnly && role === "agent") {
+      res.status(403).json({ error: "human_actor_required" });
       return false;
     }
     if (!roleAllows(level, role)) {
@@ -52,6 +57,11 @@ export function createWorldAccessGuards(lookupRole: WorldRoleLookup) {
     ensureWorldReadAccess: (req: AuthenticatedRequest, res: Response, worldId: string) =>
       ensure("read", req, res, worldId),
     ensureWorldWriteAccess: (req: AuthenticatedRequest, res: Response, worldId: string) =>
-      ensure("write", req, res, worldId)
+      ensure("write", req, res, worldId),
+    ensureHumanWorldWriteAccess: (
+      req: AuthenticatedRequest,
+      res: Response,
+      worldId: string
+    ) => ensure("write", req, res, worldId, true)
   };
 }

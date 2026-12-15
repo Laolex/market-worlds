@@ -119,9 +119,11 @@ type InvestigationEvidenceRecord = {
 type ExperimentResult = {
   id: string;
   inputsHash: string;
+  authorizationRequestHash: string;
   modelVersion: string;
   inputs: {
     reserveHaircutPercent: number;
+    assumptionSchemaVersion: string;
     snapshotId: string;
     snapshotSequence: number;
     snapshotHash: string;
@@ -138,6 +140,32 @@ type ExperimentResult = {
 type ExperimentRecord = {
   branchId: string;
   snapshot: SnapshotResponse;
+  result: ExperimentResult;
+};
+
+type EligibleExperimentRun = {
+  id: string;
+  agentId: string;
+  grantExpiresAt: string;
+};
+
+type ExperimentApprovalPreview = {
+  request: {
+    authorization_id: string;
+    investigation_id: string;
+    expires_at_epoch_ms: number;
+  };
+  canonicalRequest: string;
+  requestHash: string;
+};
+
+type PendingExperimentApproval = ExperimentApprovalPreview & {
+  snapshot: SnapshotResponse;
+  agentRunId: string;
+};
+
+type ApprovedExperimentExecution = {
+  branch: { id: string };
   result: ExperimentResult;
 };
 
@@ -172,8 +200,6 @@ type SnapshotResponse = {
     };
   };
 };
-
-type BranchResponse = { branch: { id: string } };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -418,6 +444,11 @@ function App() {
   const [investigations, setInvestigations] = useState<Record<string, InvestigationRecord[]>>({});
   const [activeInvestigationIds, setActiveInvestigationIds] = useState<Record<string, string>>({});
   const [experimentsByPool, setExperimentsByPool] = useState<Record<string, ExperimentRecord>>({});
+  const [eligibleExperimentRuns, setEligibleExperimentRuns] = useState<EligibleExperimentRun[]>([]);
+  const [selectedAgentRunId, setSelectedAgentRunId] = useState("");
+  const [pendingExperimentApproval, setPendingExperimentApproval] =
+    useState<PendingExperimentApproval | null>(null);
+  const [approvalIdempotencyKey, setApprovalIdempotencyKey] = useState(() => crypto.randomUUID());
   const [researchAction, setResearchAction] = useState<ResearchAction | null>(null);
   const [researchError, setResearchError] = useState("");
   const [investigationsLoading, setInvestigationsLoading] = useState(false);
@@ -716,6 +747,8 @@ function App() {
       record.id === activeInvestigationIds[selected.attributes.address]
     ) ?? selectedInvestigations[0] ?? null
     : null;
+  const activeInvestigationId = activeInvestigation?.id;
+  const activeInvestigationWorldId = activeInvestigation?.worldId;
   const activeEvidence = activeInvestigation?.evidence ?? [];
   const activeMarketEvidence = activeEvidence.find((item) => item.kind === "market_snapshot") ?? null;
   const activeExperiment = selected
@@ -733,6 +766,39 @@ function App() {
     : "";
   const activeExperimentAttached = Boolean(activeInvestigation && activeExperimentResult &&
     activeInvestigation.evidence.some((item) => item.source === experimentEvidenceSource));
+
+  useEffect(() => {
+    let cancelled = false;
+    setEligibleExperimentRuns([]);
+    setSelectedAgentRunId("");
+    setPendingExperimentApproval(null);
+    if (!authReady || !authenticated || !activeInvestigationId || !activeInvestigationWorldId) {
+      return () => { cancelled = true; };
+    }
+    void requestJson<{ runs: EligibleExperimentRun[] }>(
+      `/api/worlds/${encodeURIComponent(activeInvestigationWorldId)}` +
+        `/investigations/${encodeURIComponent(activeInvestigationId)}/experiment-runs`,
+      { headers: authHeaders() },
+      "Loading delegated experiment runs"
+    ).then((payload) => {
+      if (cancelled) return;
+      setEligibleExperimentRuns(payload.runs);
+      setSelectedAgentRunId((current) =>
+        payload.runs.some((run) => run.id === current)
+          ? current
+          : payload.runs[0]?.id ?? ""
+      );
+    }).catch((e: unknown) => {
+      if (cancelled) return;
+      setResearchError(e instanceof Error ? e.message : "Could not load eligible experiment runs.");
+    });
+    return () => { cancelled = true; };
+  }, [
+    activeInvestigationId,
+    activeInvestigationWorldId,
+    authReady,
+    authenticated
+  ]);
 
   async function withResearchAction(
     action: ResearchAction,
@@ -862,8 +928,21 @@ function App() {
   }
 
   async function runExperiment() {
-    if (!selected) return;
+    if (!selected || !activeInvestigation) {
+      setResearchError("Select an active investigation before requesting an experiment approval.");
+      return;
+    }
+    if (!selectedAgentRunId) {
+      setResearchError("An active delegated agent run with the experiment capability is required.");
+      return;
+    }
+    if (pendingExperimentApproval) {
+      setResearchError("Approve or wait for the current experiment request to expire before creating another.");
+      return;
+    }
     const pool = selected;
+    const investigation = activeInvestigation;
+    const agentRunId = selectedAgentRunId;
     await withResearchAction("experiment", async () => {
       await requestJson<{ sequence: number }>(
         "/api/worlds/solana-main/observations/sync",
@@ -883,38 +962,69 @@ function App() {
         },
         "Creating the market snapshot"
       );
-      const branchPayload = await requestJson<BranchResponse>(
-        `/api/snapshots/${snapshot.id}/branches`,
+      const approval = await requestJson<ExperimentApprovalPreview>(
+        `/api/worlds/${encodeURIComponent(investigation.worldId)}` +
+          `/investigations/${encodeURIComponent(investigation.id)}/experiment-approvals`,
         {
           method: "POST",
-          headers: authHeaders({ "Content-Type": "application/json" }),
+          headers: authHeaders({
+            "Content-Type": "application/json",
+            "Idempotency-Key": approvalIdempotencyKey
+          }),
           body: JSON.stringify({
-            name: "25 percent reserve stress",
-            assumptions: { reserveHaircutPercent: 25 }
+            agentRunId,
+            snapshotId: snapshot.id,
+            parameters: { reserveHaircutPercent: 25 }
           })
         },
-        "Creating the stress-test branch"
+        "Creating the experiment approval request"
       );
-      const result = await requestJson<ExperimentResult>(
-        `/api/branches/${branchPayload.branch.id}/runs`,
+      setPendingExperimentApproval({
+        ...approval,
+        snapshot,
+        agentRunId
+      });
+      setApprovalIdempotencyKey(crypto.randomUUID());
+    });
+  }
+
+  async function approveAndExecuteExperiment() {
+    if (!pendingExperimentApproval || !activeInvestigation) return;
+    const approval = pendingExperimentApproval;
+    const investigation = activeInvestigation;
+    await withResearchAction("experiment", async () => {
+      await requestJson<{ approvalHash: string }>(
+        `/api/experiment-approvals/${encodeURIComponent(approval.request.authorization_id)}/approve`,
         {
           method: "POST",
           headers: authHeaders({ "Content-Type": "application/json" }),
-          body: JSON.stringify({ reserveHaircutPercent: 25 })
+          body: JSON.stringify({})
         },
-        "Running the reserve stress test"
+        "Approving the exact experiment request"
       );
-      const experiment = { branchId: branchPayload.branch.id, snapshot, result };
+      const execution = await requestJson<ApprovedExperimentExecution>(
+        `/api/experiment-approvals/${encodeURIComponent(approval.request.authorization_id)}/execute`,
+        {
+          method: "POST",
+          headers: authHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({ requestHash: approval.requestHash })
+        },
+        "Executing the approved reserve stress test"
+      );
+      const experiment = {
+        branchId: execution.branch.id,
+        snapshot: approval.snapshot,
+        result: execution.result
+      };
       setExperimentsByPool((current) => ({
         ...current,
-        [pool.attributes.address]: experiment
+        [approval.snapshot.manifest.marketInputs.poolAddress]: experiment
       }));
-      const investigation = activeInvestigation?.poolAddress === pool.attributes.address
-        ? activeInvestigation
-        : null;
-      if (investigation && investigation.status !== "published") {
+      if (investigation.id === approval.request.investigation_id &&
+          investigation.status !== "published") {
         await saveExperimentEvidence(investigation, experiment);
       }
+      setPendingExperimentApproval(null);
     });
   }
 
@@ -1743,7 +1853,7 @@ function App() {
               <span className="eyebrow">EXPERIMENT &amp; TRUST</span>
               <h2>{activeExperimentResult ? "Stress result ready" : "Test a reserve shock"}</h2>
               <p>{activeExperimentResult
-                ? `Adjusted reserve for ${selected?.attributes.name}: ${formatCurrency(activeExperimentResult.outputs.adjustedReserveUsd, true)} after a 25% haircut.`
+                ? `Adjusted reserve for ${selected?.attributes.name}: ${formatCurrency(activeExperimentResult.outputs.adjustedReserveUsd, true)} after a ${activeExperimentResult.inputs.reserveHaircutPercent}% haircut.`
                 : "Capture a fresh provider snapshot, then test a 25% reserve haircut."}</p>
               {activeExperimentResult && (
                 <small className="attestation-hash">
@@ -1752,12 +1862,42 @@ function App() {
                   {" · "}input SHA-256 {activeExperimentResult.inputsHash.slice(0, 12)}…
                 </small>
               )}
+              <label className="question-field experiment-run-picker" htmlFor="experiment-agent-run">
+                Active delegated research run
+                <select
+                  id="experiment-agent-run"
+                  value={selectedAgentRunId}
+                  onChange={(event) => setSelectedAgentRunId(event.target.value)}
+                  disabled={researchAction !== null || investigationsLoading || eligibleExperimentRuns.length === 0}
+                >
+                  <option value="">
+                    {eligibleExperimentRuns.length ? "Select an active run" : "No active delegated run"}
+                  </option>
+                  {eligibleExperimentRuns.map((run) => (
+                    <option value={run.id} key={run.id}>
+                      {run.agentId} · {run.id.slice(0, 12)}… · grant expires {new Date(run.grantExpiresAt).toLocaleString()}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {eligibleExperimentRuns.length === 0 && (
+                <small className="action-hint">
+                  A real running agent and delegated grant are required. Slice 4 does not create or simulate runs; runtime integration is still pending.
+                </small>
+              )}
               <div className="result-actions">
                 <button
                   onClick={() => authenticated ? void runExperiment() : void signIn()}
-                  disabled={!selected || researchAction !== null || investigationsLoading}
+                  disabled={
+                    !selected ||
+                    !activeInvestigation ||
+                    !selectedAgentRunId ||
+                    pendingExperimentApproval !== null ||
+                    researchAction !== null ||
+                    investigationsLoading
+                  }
                 >
-                  {researchAction === "experiment" ? "Running..." : "Run experiment"}
+                  {researchAction === "experiment" ? "Requesting approval..." : "Request experiment approval"}
                 </button>
                 {activeAttestationIsCurrent && activeAttestation?.transactionSignature
                   ? <span className="submitted-label"><CheckCircle size={13} weight="regular" aria-hidden="true" /> Devnet memo submitted</span>
@@ -1776,6 +1916,26 @@ function App() {
                           : activeAttestation ? "Prepare updated package" : "Prepare evidence package"}
                   </button>}
               </div>
+              {pendingExperimentApproval && (
+                <div className="experiment-approval-preview">
+                  <h3>Review the exact execution request</h3>
+                  <pre>{pendingExperimentApproval.canonicalRequest}</pre>
+                  <small className="attestation-hash">
+                    Request SHA-256 {pendingExperimentApproval.requestHash}
+                    {" · "}expires {new Date(
+                      pendingExperimentApproval.request.expires_at_epoch_ms
+                    ).toLocaleString()}
+                  </small>
+                  <button
+                    onClick={() => void approveAndExecuteExperiment()}
+                    disabled={researchAction !== null || investigationsLoading}
+                  >
+                    {researchAction === "experiment"
+                      ? "Approving and executing..."
+                      : "Approve this exact request and execute"}
+                  </button>
+                </div>
+              )}
               {activeAttestation && (
                 <small className="attestation-hash">
                   SHA-256 {activeAttestation.manifestHash.slice(0, 20)}…

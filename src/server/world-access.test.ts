@@ -70,6 +70,11 @@ async function harness(roles: Record<string, WorldRole | null | "throw">): Promi
     runs += 1;
     res.json({ ok: true });
   });
+  app.post("/worlds/:worldId/human-write", async (req, res) => {
+    if (!(await guards.ensureHumanWorldWriteAccess(req as AuthenticatedRequest, res, String(req.params.worldId)))) return;
+    runs += 1;
+    res.json({ ok: true });
+  });
   const server = http.createServer(app);
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const { port } = server.address() as AddressInfo;
@@ -108,6 +113,28 @@ test("write route: viewer is refused, write roles are allowed", async () => {
     assert.equal(viewer.status, 403);
     assert.equal(viewer.body.error, "world_write_permission_required");
     assert.equal(h.handlerRuns(), 4, "the viewer's write must not reach the handler");
+  } finally {
+    await h.close();
+  }
+});
+
+test("human-only write guard denies the agent membership role", async () => {
+  const h = await harness({ owner: "owner", experimenter: "experimenter", agent: "agent", viewer: "viewer" });
+  try {
+    for (const subject of ["owner", "experimenter"]) {
+      assert.equal((await h.call("POST", "/worlds/w1/human-write", { "x-test-subject": subject })).status, 200);
+    }
+    const agent = await h.call("POST", "/worlds/w1/human-write", { "x-test-subject": "agent" });
+    assert.deepEqual({ status: agent.status, body: agent.body }, {
+      status: 403,
+      body: { error: "human_actor_required" }
+    });
+    const viewer = await h.call("POST", "/worlds/w1/human-write", { "x-test-subject": "viewer" });
+    assert.deepEqual({ status: viewer.status, body: viewer.body }, {
+      status: 403,
+      body: { error: "world_write_permission_required" }
+    });
+    assert.equal(h.handlerRuns(), 2);
   } finally {
     await h.close();
   }
@@ -211,6 +238,20 @@ const PUBLIC_BY_DESIGN = new Set([
   "GET /api/market/pools"
 ]);
 const AUTHENTICATED_NO_WORLD = new Set(["GET /api/auth/session"]);
+const REJECTED_EXPERIMENT_BYPASSES = new Set([
+  "POST /api/snapshots/:snapshotId/branches",
+  "POST /api/branches/:branchId/runs"
+]);
+const TRANSACTION_AUTHORIZED_EXPERIMENT_ROUTES = new Map([
+  [
+    "POST /api/experiment-approvals/:authorizationId/approve",
+    "experimentAuthorizations.approve("
+  ],
+  [
+    "POST /api/experiment-approvals/:authorizationId/execute",
+    "experimentAuthorizations.execute("
+  ]
+]);
 
 function auditRoutes(source: string): string[] {
   const problems: string[] = [];
@@ -219,8 +260,24 @@ function auditRoutes(source: string): string[] {
     const id = `${route.method} ${route.path}`;
     const authenticated = route.body.includes("requireAuthenticated");
     const read = route.body.includes("ensureWorldReadAccess(");
-    const write = route.body.includes("ensureWorldWriteAccess(");
+    const write = route.body.includes("ensureWorldWriteAccess(") ||
+      route.body.includes("ensureHumanWorldWriteAccess(");
     if (PUBLIC_BY_DESIGN.has(id)) continue;
+    if (REJECTED_EXPERIMENT_BYPASSES.has(id)) {
+      if (!authenticated) problems.push(`${id}: must require authentication`);
+      if (!route.body.includes("human_approval_required")) {
+        problems.push(`${id}: must reject direct experiment writes`);
+      }
+      continue;
+    }
+    const transactionAuthorization = TRANSACTION_AUTHORIZED_EXPERIMENT_ROUTES.get(id);
+    if (transactionAuthorization) {
+      if (!authenticated) problems.push(`${id}: must require authentication`);
+      if (!route.body.includes(transactionAuthorization)) {
+        problems.push(`${id}: must use transactional experiment authorization service`);
+      }
+      continue;
+    }
     if (id === "GET /api/verify/:reference") {
       // Public by design, but it calls the shared Devnet RPC, so it must be limited.
       if (!route.body.includes("allowVerifyByClient(") || !route.body.includes("allowVerifyOverall(")) {
@@ -325,6 +382,12 @@ test("route audit negative controls: it fails on the defects this change fixes",
   const publishWithDraftAccessOnly =
     `app.post("/api/investigations/:id/publish", requireAuthenticated, async (req, res) => {\n  if (!(await ensureWorldWriteAccess(req, res, "w"))) return;\n});\n`;
   assert.match(auditRoutes(publishWithDraftAccessOnly).join("\n"), /must apply publishDecision/);
+  const unauditedExperimentExecution =
+    `app.post("/api/experiment-approvals/:authorizationId/execute", requireAuthenticated, async (req, res) => {\n  res.json({});\n});\n`;
+  assert.match(
+    auditRoutes(unauditedExperimentExecution).join("\n"),
+    /must use transactional experiment authorization service/
+  );
   const newPublicRoute = `app.get("/api/secret", async (req, res) => {\n  res.json({});\n});\n`;
   assert.match(auditRoutes(newPublicRoute).join("\n"), /not on the public allowlist/);
 });
